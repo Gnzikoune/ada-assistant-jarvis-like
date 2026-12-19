@@ -40,7 +40,7 @@ export function LiveCameraPreview({
   }, [stream]);
 
   return (
-    <div className="hud-panel fixed bottom-20 left-4 z-40 w-36 overflow-hidden bg-[#04161D]/90 shadow-[0_0_26px_rgba(45,212,191,0.28)] backdrop-blur-md sm:bottom-5 sm:left-5 sm:w-48">
+    <div className="hud-panel fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] right-3 z-40 w-28 overflow-hidden bg-[#04161D]/90 shadow-[0_0_26px_rgba(45,212,191,0.28)] backdrop-blur-md sm:bottom-24 sm:left-4 sm:right-auto sm:w-44 lg:bottom-5 lg:left-5 lg:w-48">
       <svg
         className="pointer-events-none absolute inset-0 z-20 h-full w-full"
         viewBox="0 0 100 100"
@@ -67,30 +67,30 @@ export function LiveCameraPreview({
         />
 
         {/* Indicateur discret en haut à gauche */}
-        <div className="pointer-events-none absolute left-2 top-2 z-10 flex items-center gap-1.5 rounded bg-[#031117]/75 px-1.5 py-0.5 text-[10px] font-medium text-[#CCFBF1] backdrop-blur-sm">
+        <div className="pointer-events-none absolute left-1.5 top-1.5 z-10 flex items-center gap-1 rounded bg-[#031117]/75 px-1.5 py-0.5 text-[9px] font-medium text-[#CCFBF1] backdrop-blur-sm sm:left-2 sm:top-2 sm:text-[10px]">
           <span className="h-1.5 w-1.5 rounded-full bg-[#2DD4BF] shadow-[0_0_6px_#2DD4BF]" />
-          En direct
+          Direct
         </div>
 
-        {/* Contrôles discrets au bas de l'aperçu */}
+        {/* Contrôles tactiles au bas de l'aperçu */}
         <div className="absolute inset-x-0 bottom-0 z-10 flex items-center justify-end gap-1.5 bg-gradient-to-t from-[#020B0F]/85 via-[#020B0F]/35 to-transparent p-1.5">
           <button
             type="button"
             onClick={onSwitchCamera}
             title="Changer de caméra"
             aria-label="Changer de caméra"
-            className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#051B22]/80 text-[#CCFBF1] transition-colors hover:bg-[#0D9488]"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#051B22]/85 text-[#CCFBF1] transition-colors hover:bg-[#0D9488] sm:h-7 sm:w-7"
           >
-            <SwitchCamera className="h-3 w-3" aria-hidden="true" />
+            <SwitchCamera className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
           <button
             type="button"
             onClick={onClose}
             title="Couper la caméra"
             aria-label="Couper la caméra"
-            className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#051B22]/80 text-[#FECACA] transition-colors hover:bg-[#DC2626]/85 hover:text-white"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#051B22]/85 text-[#FECACA] transition-colors hover:bg-[#DC2626]/85 hover:text-white sm:h-7 sm:w-7"
           >
-            <VideoOff className="h-3 w-3" aria-hidden="true" />
+            <VideoOff className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>

@@ -23,6 +23,7 @@ export interface CameraDeviceOption {
 interface UseAdaLiveOptions {
   getContextSummary: () => string;
   onToolCall: (call: AdaLiveToolCall) => Promise<Record<string, unknown>>;
+  onTurnMessage?: (role: 'user' | 'ada', text: string) => void;
 }
 
 interface UseAdaLiveResult {
@@ -161,6 +162,7 @@ function formatCameraError(err: unknown): string {
 export function useAdaLive({
   getContextSummary,
   onToolCall,
+  onTurnMessage,
 }: UseAdaLiveOptions): UseAdaLiveResult {
   const [status, setStatus] = useState<AdaLiveStatus>('disconnected');
   const [muted, setMuted] = useState(false);
@@ -194,6 +196,9 @@ export function useAdaLive({
   const turnJustResetOutputRef = useRef(false);
   const getContextRef = useRef(getContextSummary);
   const onToolCallRef = useRef(onToolCall);
+  const onTurnMessageRef = useRef(onTurnMessage);
+  const currentInputTurnRef = useRef('');
+  const currentOutputTurnRef = useRef('');
   const videoStreamRef = useRef<MediaStream | null>(null);
   const videoCaptureElRef = useRef<HTMLVideoElement | null>(null);
   const videoCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -218,6 +223,27 @@ export function useAdaLive({
   useEffect(() => {
     onToolCallRef.current = onToolCall;
   }, [onToolCall]);
+
+  useEffect(() => {
+    onTurnMessageRef.current = onTurnMessage;
+  }, [onTurnMessage]);
+
+  const flushTurnBuffers = useCallback((mode: 'user' | 'ada' | 'both') => {
+    if (mode === 'user' || mode === 'both') {
+      const text = currentInputTurnRef.current.trim();
+      currentInputTurnRef.current = '';
+      if (text) {
+        onTurnMessageRef.current?.('user', text);
+      }
+    }
+    if (mode === 'ada' || mode === 'both') {
+      const text = currentOutputTurnRef.current.trim();
+      currentOutputTurnRef.current = '';
+      if (text) {
+        onTurnMessageRef.current?.('ada', text);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     mutedRef.current = muted;
@@ -442,6 +468,7 @@ export function useAdaLive({
   }, []);
 
   const teardownResources = useCallback(() => {
+    flushTurnBuffers('both');
     readyRef.current = false;
     toolInFlightRef.current = 0;
     clearDisconnectTimers();
@@ -506,7 +533,7 @@ export function useAdaLive({
     }
 
     energyRef.current = 0;
-  }, [clearDisconnectTimers, removeAudioUnlockListeners, stopPlaybackQueue, stopVideoCapture]);
+  }, [clearDisconnectTimers, flushTurnBuffers, removeAudioUnlockListeners, stopPlaybackQueue, stopVideoCapture]);
 
   const stop = useCallback(() => {
     const wasVoice = disconnectFromVoiceRef.current;
@@ -638,6 +665,8 @@ export function useAdaLive({
       clearDisconnectTimers();
       setInputTranscript('');
       setOutputTranscript('');
+      currentInputTurnRef.current = '';
+      currentOutputTurnRef.current = '';
       turnJustResetOutputRef.current = false;
       setStatusSync('connecting');
 
@@ -731,24 +760,39 @@ export function useAdaLive({
 
         if (msg.type === 'input_transcript' && typeof msg.text === 'string') {
           const text = msg.text;
-          setInputTranscript((prev) => {
-            if (turnJustResetOutputRef.current) {
-              turnJustResetOutputRef.current = false;
-              return text;
-            }
-            return prev ? `${prev}${text}` : text;
-          });
+          if (turnJustResetOutputRef.current) {
+            flushTurnBuffers('ada');
+            currentInputTurnRef.current = text;
+            turnJustResetOutputRef.current = false;
+            setInputTranscript(text);
+          } else {
+            currentInputTurnRef.current = currentInputTurnRef.current
+              ? `${currentInputTurnRef.current}${text}`
+              : text;
+            setInputTranscript(currentInputTurnRef.current);
+          }
           return;
         }
 
         if (msg.type === 'output_transcript' && typeof msg.text === 'string') {
           const text = msg.text;
-          setOutputTranscript((prev) => (prev ? `${prev}${text}` : text));
+          if (currentInputTurnRef.current.trim()) {
+            flushTurnBuffers('user');
+          }
+          currentOutputTurnRef.current = currentOutputTurnRef.current
+            ? `${currentOutputTurnRef.current}${text}`
+            : text;
+          setOutputTranscript(currentOutputTurnRef.current);
           return;
         }
 
         if (msg.type === 'interrupted') {
           stopPlaybackQueue();
+          if (currentOutputTurnRef.current.trim().length >= 3) {
+            flushTurnBuffers('ada');
+          } else {
+            currentOutputTurnRef.current = '';
+          }
           setOutputTranscript('');
           if (readyRef.current) {
             setStatusSync('listening');
@@ -757,6 +801,7 @@ export function useAdaLive({
         }
 
         if (msg.type === 'turn_complete') {
+          flushTurnBuffers('both');
           turnJustResetOutputRef.current = true;
           if (disconnectPendingRef.current) {
             // Ignore un éventuel turn_complete intermédiaire avant que l'audio d'au revoir n'ait commencé.
@@ -910,6 +955,7 @@ export function useAdaLive({
   }, [
     clearDisconnectTimers,
     finishGracefulDisconnectSoon,
+    flushTurnBuffers,
     playPcmChunk,
     removeAudioUnlockListeners,
     sendCurrentVideoFrame,
@@ -980,12 +1026,15 @@ export function useAdaLive({
     if (!ws || ws.readyState !== WebSocket.OPEN || !readyRef.current) {
       return false;
     }
+    flushTurnBuffers('ada');
+    currentInputTurnRef.current = '';
+    onTurnMessageRef.current?.('user', trimmed);
     setInputTranscript(trimmed);
     setOutputTranscript('');
     turnJustResetOutputRef.current = false;
     ws.send(JSON.stringify({ type: 'text', text: trimmed }));
     return true;
-  }, []);
+  }, [flushTurnBuffers]);
 
   const sendContext = useCallback((summary: string) => {
     const ws = wsRef.current;

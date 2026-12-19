@@ -309,7 +309,7 @@ export function AdaValidationPopup({
       />
 
       <div
-        className={`ada-pop-in hud-panel fixed left-1/2 top-1/2 z-10 w-[min(92vw,470px)] -translate-x-1/2 -translate-y-1/2 overflow-hidden backdrop-blur-2xl transition-transform duration-150 ${
+        className={`ada-pop-in hud-panel fixed left-1/2 top-1/2 z-10 max-h-[calc(100dvh-2rem)] w-[min(94vw,470px)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain backdrop-blur-2xl transition-transform duration-150 ${
           lockState === 'confirmed' ? 'scale-[0.985]' : ''
         }`}
         style={{ backgroundColor: palette.bg, boxShadow: palette.glow }}
@@ -390,7 +390,7 @@ export function AdaValidationPopup({
                   autoFocus
                   value={draftIdea}
                   onChange={(e) => setDraftIdea(e.target.value)}
-                  className="w-full resize-none rounded-lg border border-[#2DD4BF]/35 bg-[#020C10]/85 px-3 py-2 text-sm text-[#ECFEFF] focus:border-[#5EEAD4] focus:outline-none"
+                  className="w-full resize-none rounded-lg border border-[#2DD4BF]/35 bg-[#020C10]/85 px-3 py-2 text-base text-[#ECFEFF] focus:border-[#5EEAD4] focus:outline-none sm:text-sm"
                 />
               </div>
             ) : null}
@@ -405,7 +405,7 @@ export function AdaValidationPopup({
                   autoFocus
                   value={draftInstruction}
                   onChange={(e) => setDraftInstruction(e.target.value)}
-                  className="w-full resize-none rounded-lg border border-[#FBBF24]/40 bg-[#0B0F12]/85 px-3 py-2 text-sm text-[#FEF3C7] focus:border-[#FBBF24] focus:outline-none"
+                  className="w-full resize-none rounded-lg border border-[#FBBF24]/40 bg-[#0B0F12]/85 px-3 py-2 text-base text-[#FEF3C7] focus:border-[#FBBF24] focus:outline-none sm:text-sm"
                 />
               </div>
             ) : null}
@@ -421,7 +421,7 @@ export function AdaValidationPopup({
                     autoFocus
                     value={draftTitle}
                     onChange={(e) => setDraftTitle(e.target.value)}
-                    className="h-9 w-full rounded-lg border border-[#818CF8]/40 bg-[#070B22]/85 px-3 text-sm text-[#EEF2FF] focus:border-[#818CF8] focus:outline-none"
+                    className="h-10 w-full rounded-lg border border-[#818CF8]/40 bg-[#070B22]/85 px-3 text-base text-[#EEF2FF] focus:border-[#818CF8] focus:outline-none sm:h-9 sm:text-sm"
                   />
                 </div>
                 <div>
@@ -433,7 +433,7 @@ export function AdaValidationPopup({
                     value={draftNote}
                     onChange={(e) => setDraftNote(e.target.value)}
                     placeholder="Détail technique, variante, lien…"
-                    className="h-9 w-full rounded-lg border border-[#818CF8]/30 bg-[#070B22]/85 px-3 text-xs text-[#E0E7FF] placeholder:text-[#A5B4FC]/40 focus:border-[#818CF8] focus:outline-none"
+                    className="h-10 w-full rounded-lg border border-[#818CF8]/30 bg-[#070B22]/85 px-3 text-base text-[#E0E7FF] placeholder:text-[#A5B4FC]/40 focus:border-[#818CF8] focus:outline-none sm:h-9 sm:text-xs"
                   />
                 </div>
               </div>
@@ -488,7 +488,7 @@ export function AdaValidationPopup({
                     autoFocus
                     value={draftName}
                     onChange={(e) => setDraftName(e.target.value)}
-                    className="h-9 w-full rounded-lg border border-[#2DD4BF]/35 bg-[#020C10]/85 px-3 text-sm text-[#ECFEFF] focus:border-[#5EEAD4] focus:outline-none"
+                    className="h-10 w-full rounded-lg border border-[#2DD4BF]/35 bg-[#020C10]/85 px-3 text-base text-[#ECFEFF] focus:border-[#5EEAD4] focus:outline-none sm:h-9 sm:text-sm"
                   />
                 </div>
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_auto]">
@@ -499,7 +499,7 @@ export function AdaValidationPopup({
                     <select
                       value={draftCategory}
                       onChange={(e) => setDraftCategory(e.target.value)}
-                      className="h-9 w-full rounded-lg border border-[#2DD4BF]/35 bg-[#020C10]/85 px-2.5 text-xs text-[#ECFEFF] focus:border-[#5EEAD4] focus:outline-none"
+                      className="h-10 w-full rounded-lg border border-[#2DD4BF]/35 bg-[#020C10]/85 px-2.5 text-base text-[#ECFEFF] focus:border-[#5EEAD4] focus:outline-none sm:h-9 sm:text-xs"
                     >
                       {categories.map((cat) => (
                         <option key={cat} value={cat}>
@@ -512,12 +512,12 @@ export function AdaValidationPopup({
                     <label className="mb-1 block text-[11px] font-medium text-[#99F6E4]/80">
                       Quantité
                     </label>
-                    <div className="flex h-9 items-center rounded-lg border border-[#2DD4BF]/35 bg-[#020C10]/85">
+                    <div className="flex h-10 items-center rounded-lg border border-[#2DD4BF]/35 bg-[#020C10]/85 sm:h-9">
                       <button
                         type="button"
                         onClick={() => setDraftQty((q) => Math.max(1, q - 1))}
                         aria-label="Diminuer la quantité"
-                        className="inline-flex h-full w-8 items-center justify-center text-[#99F6E4] hover:bg-white/10"
+                        className="inline-flex h-full w-10 items-center justify-center text-[#99F6E4] hover:bg-white/10 sm:w-8"
                       >
                         <Minus className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -526,13 +526,13 @@ export function AdaValidationPopup({
                         min={1}
                         value={draftQty}
                         onChange={(e) => setDraftQty(Math.max(1, Number(e.target.value) || 1))}
-                        className="w-12 bg-transparent text-center font-mono text-sm font-semibold text-[#ECFEFF] tabular-nums focus:outline-none"
+                        className="w-12 flex-1 bg-transparent text-center font-mono text-base font-semibold text-[#ECFEFF] tabular-nums focus:outline-none sm:flex-none sm:text-sm"
                       />
                       <button
                         type="button"
                         onClick={() => setDraftQty((q) => q + 1)}
                         aria-label="Augmenter la quantité"
-                        className="inline-flex h-full w-8 items-center justify-center text-[#99F6E4] hover:bg-white/10"
+                        className="inline-flex h-full w-10 items-center justify-center text-[#99F6E4] hover:bg-white/10 sm:w-8"
                       >
                         <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -549,7 +549,7 @@ export function AdaValidationPopup({
                       value={draftLocation}
                       onChange={(e) => setDraftLocation(e.target.value)}
                       placeholder="Ex. : Tiroir B2"
-                      className="h-9 w-full rounded-lg border border-[#2DD4BF]/25 bg-[#020C10]/85 px-3 text-xs text-[#ECFEFF] placeholder:text-[#5EEAD4]/35 focus:border-[#5EEAD4] focus:outline-none"
+                      className="h-10 w-full rounded-lg border border-[#2DD4BF]/25 bg-[#020C10]/85 px-3 text-base text-[#ECFEFF] placeholder:text-[#5EEAD4]/35 focus:border-[#5EEAD4] focus:outline-none sm:h-9 sm:text-xs"
                     />
                   </div>
                   <div>
@@ -561,7 +561,7 @@ export function AdaValidationPopup({
                       value={draftNote}
                       onChange={(e) => setDraftNote(e.target.value)}
                       placeholder="Ex. : 10kΩ, 5V…"
-                      className="h-9 w-full rounded-lg border border-[#2DD4BF]/25 bg-[#020C10]/85 px-3 text-xs text-[#ECFEFF] placeholder:text-[#5EEAD4]/35 focus:border-[#5EEAD4] focus:outline-none"
+                      className="h-10 w-full rounded-lg border border-[#2DD4BF]/25 bg-[#020C10]/85 px-3 text-base text-[#ECFEFF] placeholder:text-[#5EEAD4]/35 focus:border-[#5EEAD4] focus:outline-none sm:h-9 sm:text-xs"
                     />
                   </div>
                 </div>
@@ -581,18 +581,18 @@ export function AdaValidationPopup({
             ) : null}
           </div>
 
-          <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-3.5">
-            <span className="text-[11px] text-[#CCFBF1]/60">
+          <div className="mt-5 flex flex-col gap-3 border-t border-white/10 pt-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <span className="text-center text-[11px] text-[#CCFBF1]/60 sm:text-left">
               {validation.source === 'voice'
                 ? 'Dites « Oui, valide » ou « Annule »'
                 : 'Entrée pour valider · Échap pour annuler'}
             </span>
-            <div className="flex items-center gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
               <button
                 type="button"
                 onClick={onCancel}
                 disabled={busy}
-                className="h-9 rounded-lg border border-white/15 bg-white/5 px-3.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:bg-white/10 hover:text-white disabled:opacity-45"
+                className="h-11 rounded-lg border border-white/15 bg-white/5 px-3.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:bg-white/10 hover:text-white disabled:opacity-45 sm:h-9"
               >
                 Annuler
               </button>
@@ -600,7 +600,7 @@ export function AdaValidationPopup({
                 type="button"
                 onClick={handleConfirmClick}
                 disabled={!canConfirm}
-                className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-4 text-xs font-semibold transition-all disabled:opacity-45 ${palette.btn}`}
+                className={`inline-flex h-11 items-center justify-center gap-1.5 rounded-lg border px-4 text-xs font-semibold transition-all disabled:opacity-45 sm:h-9 ${palette.btn}`}
               >
                 <Check className="h-3.5 w-3.5" aria-hidden="true" />
                 {headerInfo.cta}

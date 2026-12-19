@@ -1224,6 +1224,8 @@ interface SettingsOverlayProps {
   onRefreshCameras: () => void;
   hasCustomLayout?: boolean;
   onResetLayout?: () => void;
+  conversationCount?: number;
+  onClearConversation?: () => void;
   onImport: (data: AdaWorkspaceData) => void;
   onReset: () => Promise<void>;
 }
@@ -1238,6 +1240,8 @@ export function SettingsOverlay({
   onRefreshCameras,
   hasCustomLayout = false,
   onResetLayout,
+  conversationCount = 0,
+  onClearConversation,
   onImport,
   onReset,
 }: SettingsOverlayProps) {
@@ -1334,6 +1338,32 @@ export function SettingsOverlay({
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
             Réinitialiser la disposition
+          </button>
+        </section>
+      ) : null}
+
+      {/* Mémoire persistante des échanges avec Ada */}
+      {onClearConversation ? (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#2DD4BF]/25 bg-[#041820]/75 p-4">
+          <div>
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-[#CCFBF1]">
+              <History className="h-4 w-4 text-[#5EEAD4]" aria-hidden="true" />
+              Mémoire de conversation
+            </h2>
+            <p className="mt-0.5 text-xs text-[#99F6E4]/70">
+              {conversationCount === 0
+                ? 'Aucun échange mémorisé pour le moment. Ada conservera automatiquement le fil de vos discussions.'
+                : `${conversationCount} échange${conversationCount > 1 ? 's' : ''} mémorisé${conversationCount > 1 ? 's' : ''} sur cet appareil pour reprendre le fil même après reconnexion.`}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClearConversation}
+            disabled={conversationCount === 0}
+            className="inline-flex h-8 items-center gap-1.5 rounded border border-[#F87171]/35 bg-white/5 px-3 text-xs font-medium text-[#FECACA] transition-colors hover:bg-[#2C0B0E]/60 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            Effacer la mémoire
           </button>
         </section>
       ) : null}

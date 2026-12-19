@@ -150,3 +150,11 @@ export interface ComparisonRow {
   shoppingChecked: boolean;
   addedToStock: boolean;
 }
+
+export interface ConversationMessage {
+  id: string;
+  role: 'user' | 'ada';
+  text: string;
+  timestamp: string;
+}
+

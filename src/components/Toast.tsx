@@ -27,7 +27,7 @@ export function Toast({ toast, onDismiss }: ToastProps) {
     <div
       role="status"
       aria-live="polite"
-      className={`ada-toast-in fixed bottom-[76px] left-1/2 z-[60] flex max-w-[min(92vw,460px)] -translate-x-1/2 items-center gap-2.5 rounded-full border px-4 py-2 backdrop-blur-xl ${toneClasses}`}
+      className={`ada-toast-in fixed bottom-[calc(5.2rem+env(safe-area-inset-bottom))] left-1/2 z-[60] flex w-max max-w-[calc(100vw-1.5rem)] sm:max-w-[460px] -translate-x-1/2 items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 backdrop-blur-xl sm:rounded-full sm:px-4 sm:py-2 ${toneClasses}`}
     >
       {toast.tone === 'error' ? (
         <AlertCircle className="h-4 w-4 shrink-0 text-[#F87171]" aria-hidden="true" />

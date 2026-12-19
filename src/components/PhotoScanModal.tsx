@@ -260,13 +260,13 @@ export function PhotoScanModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#020617]/80 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#020617]/80 p-2 backdrop-blur-sm sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="scan-modal-title"
     >
-      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[#1E293B] bg-[#0B1220] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-[#1E293B] px-6 py-4">
+      <div className="flex max-h-[calc(100dvh-1rem)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[#1E293B] bg-[#0B1220] shadow-2xl sm:max-h-[92vh]">
+        <div className="flex items-center justify-between border-b border-[#1E293B] px-4 py-3 sm:px-6 sm:py-4">
           <div>
             <h2 id="scan-modal-title" className="text-lg font-semibold text-[#F8FAFC]">
               {step === 'validate'

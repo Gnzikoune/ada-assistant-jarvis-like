@@ -1,5 +1,6 @@
 import {
   AdaWorkspaceData,
+  ConversationMessage,
   ProjectDraft,
   ProjectRecord,
   InventoryItem,
@@ -8,7 +9,8 @@ import {
 const WORKSPACE_STORAGE_KEY = 'ada_atelier_workspace_v1';
 const DRAFT_STORAGE_KEY = 'ada_atelier_project_draft_v1';
 const CAMERA_DEVICE_KEY = 'ada_atelier_preferred_camera_v1';
-
+const CONVERSATION_STORAGE_KEY = 'ada_atelier_conversation_v1';
+const MAX_CONVERSATION_MESSAGES = 60;
 const HUD_POSITIONS_KEY = 'ada_atelier_hud_positions_v1';
 
 export type HudNodeId = 'fichiers' | 'idees' | 'brief' | 'plan' | 'etapes';
@@ -81,6 +83,91 @@ export function savePreferredCameraId(deviceId: string): void {
   }
 }
 
+export function loadConversationHistory(): ConversationMessage[] {
+  try {
+    const raw = localStorage.getItem(CONVERSATION_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (m): m is ConversationMessage =>
+          typeof m === 'object' &&
+          m !== null &&
+          ((m as ConversationMessage).role === 'user' || (m as ConversationMessage).role === 'ada') &&
+          typeof (m as ConversationMessage).text === 'string' &&
+          (m as ConversationMessage).text.trim().length > 0 &&
+          typeof (m as ConversationMessage).timestamp === 'string',
+      )
+      .slice(-MAX_CONVERSATION_MESSAGES);
+  } catch {
+    return [];
+  }
+}
+
+export function saveConversationHistory(messages: ConversationMessage[]): void {
+  try {
+    if (messages.length === 0) {
+      localStorage.removeItem(CONVERSATION_STORAGE_KEY);
+      return;
+    }
+    const trimmed = messages.slice(-MAX_CONVERSATION_MESSAGES);
+    localStorage.setItem(CONVERSATION_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Stockage indisponible : ignorer silencieusement
+  }
+}
+
+export function clearConversationHistory(): void {
+  try {
+    localStorage.removeItem(CONVERSATION_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export function formatConversationMemoryForPrompt(
+  messages: ConversationMessage[],
+  maxMessages = 28,
+  maxChars = 4800,
+): string {
+  if (messages.length === 0) return '';
+  const recent = messages.slice(-maxMessages);
+  const lines: string[] = [];
+  let totalChars = 0;
+
+  // Parcourt de la fin vers le début pour garder en priorité les échanges les plus récents.
+  for (let i = recent.length - 1; i >= 0; i -= 1) {
+    const msg = recent[i];
+    const cleanText = msg.text.replace(/\s+/g, ' ').trim().slice(0, 420);
+    if (!cleanText) continue;
+    let timeLabel = '';
+    try {
+      timeLabel = new Intl.DateTimeFormat('fr-FR', {
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(new Date(msg.timestamp));
+    } catch {
+      timeLabel = '';
+    }
+    const speaker = msg.role === 'user' ? 'Utilisateur' : 'Ada';
+    const line = timeLabel ? `- [${timeLabel}] ${speaker} : ${cleanText}` : `- ${speaker} : ${cleanText}`;
+    if (totalChars + line.length > maxChars && lines.length > 0) break;
+    lines.unshift(line);
+    totalChars += line.length + 1;
+  }
+
+  if (lines.length === 0) return '';
+  const omitted = messages.length - lines.length;
+  const header =
+    omitted > 0
+      ? `Mémoire de conversation (${omitted} échange(s) plus ancien(s) résumé(s) hors fenêtre) — derniers échanges :`
+      : 'Mémoire de conversation (échanges précédents à garder en contexte) :';
+  return `${header}\n${lines.join('\n')}`;
+}
+
 export function createId(prefix = 'id'): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
@@ -140,6 +227,7 @@ export function clearWorkspaceStorage(): void {
   try {
     localStorage.removeItem(WORKSPACE_STORAGE_KEY);
     localStorage.removeItem(DRAFT_STORAGE_KEY);
+    localStorage.removeItem(CONVERSATION_STORAGE_KEY);
   } catch {
     // Ignore
   }
@@ -172,7 +260,7 @@ export function saveProjectDraft(draft: ProjectDraft | null): void {
 export function estimateLocalStorageBytes(): number {
   try {
     let total = 0;
-    const keys = [WORKSPACE_STORAGE_KEY, DRAFT_STORAGE_KEY];
+    const keys = [WORKSPACE_STORAGE_KEY, DRAFT_STORAGE_KEY, CONVERSATION_STORAGE_KEY];
     for (const key of keys) {
       const val = localStorage.getItem(key);
       if (val) {

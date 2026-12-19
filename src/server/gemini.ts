@@ -670,11 +670,12 @@ export function buildAdaLiveSystemInstruction(contextSummary?: string): string {
     'Si l’utilisateur te montre une pièce devant la caméra et souhaite l’ajouter à son stock, utilise proposer_ajout_inventaire et n’affirme jamais qu’elle est enregistrée avant sa validation. ' +
     'Si l’utilisateur te demande de te déconnecter, de couper la session, d’arrêter d’écouter, de te mettre en veille ou te dit au revoir, appelle l’outil se_deconnecter puis réponds toujours à l’oral par une courte phrase naturelle et chaleureuse (par exemple « Ok, d’accord, pas de souci, à bientôt ! » ou « Très bien, je me déconnecte, à tout à l’heure ! ») avant de couper. ' +
     'Si l’utilisateur décrit une nouvelle idée de projet trop vague (alimentation, puissance, taille ou usage non précisé), pose 1 ou 2 questions courtes à l’oral avant d’appeler creer_projet. ' +
+    'Tu conserves toujours le fil et la mémoire de tout ce que vous vous êtes dit : s’il y a un historique récent dans le contexte ci-dessous, appuie-toi naturellement dessus (décisions, préférences, détails mentionnés, validations en cours ou passées) sans tout répéter, même après une reconnexion ou un rechargement de la page. ' +
     'Ne mentionne jamais d’imprimante 3D ni de Raspberry Pi sauf si l’utilisateur en parle.';
 
   if (!contextSummary || !contextSummary.trim()) {
     return base;
   }
 
-  return `${base}\n\nÉtat actuel de l’espace de travail local de l’utilisateur :\n${contextSummary.trim()}`;
+  return `${base}\n\nÉtat actuel de l’espace de travail et mémoire de conversation :\n${contextSummary.trim()}`;
 }

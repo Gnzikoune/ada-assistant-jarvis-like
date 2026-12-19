@@ -1,0 +1,6 @@
+{
+  "name": "Ada — Assistant de projet et d'inventaire",
+  "description": "Assistant de projet d'atelier en français avec planification structurée versionnée, inventaire par photo avec validation humaine, comparaison de stock et liste d'achats en stockage local privé.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

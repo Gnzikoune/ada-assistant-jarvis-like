@@ -1,0 +1,274 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    font-family: var(--font-sans);
+    background-color: #03090e;
+    color: #ecfeff;
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    outline-offset: 2px;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #2dd4bf;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Panneau HUD à coins biseautés (chamfered) */
+.hud-panel {
+  clip-path: polygon(
+    14px 0%,
+    calc(100% - 14px) 0%,
+    100% 14px,
+    100% calc(100% - 14px),
+    calc(100% - 14px) 100%,
+    14px 100%,
+    0% calc(100% - 14px),
+    0% 14px
+  );
+}
+
+/* Fond nid d'abeilles hexagonal lumineux au centre */
+.ada-hex-bg {
+  background-color: #03090e;
+  background-image:
+    radial-gradient(circle at 50% 48%, rgba(45, 212, 191, 0.22) 0%, rgba(13, 148, 136, 0.08) 26%, rgba(3, 9, 14, 0) 58%),
+    radial-gradient(circle at 20% 72%, rgba(99, 102, 241, 0.12) 0%, transparent 40%),
+    radial-gradient(circle at 82% 52%, rgba(6, 182, 212, 0.12) 0%, transparent 42%);
+}
+
+/* Scrollbar discrète adaptée au HUD */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(45, 212, 191, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(45, 212, 191, 0.48);
+}
+
+@media (max-width: 1023px) {
+  body {
+    overflow: auto;
+  }
+}
+
+@keyframes ada-pop-in {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -46%) scale(0.94);
+    filter: blur(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes ada-toast-in {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 10px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@keyframes ada-overlay-in {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ada-energy-flow {
+  0% {
+    stroke-dashoffset: 64;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes ada-scan-sweep {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.45;
+  }
+  80% {
+    opacity: 0.45;
+  }
+  100% {
+    transform: translateY(420%);
+    opacity: 0;
+  }
+}
+
+@keyframes ada-wave {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.ada-scanlines {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgba(94, 234, 212, 0.04) 0px,
+    rgba(94, 234, 212, 0.04) 1px,
+    transparent 1px,
+    transparent 4px
+  );
+}
+
+@keyframes ada-ambient-pulse {
+  0%,
+  100% {
+    transform: translate(-50%, -50%) scale(0.96);
+    opacity: 0.78;
+  }
+  50% {
+    transform: translate(-50%, -50%) scale(1.04);
+    opacity: 1;
+  }
+}
+
+@keyframes ada-panel-glint {
+  0% {
+    transform: translateX(-120%) skewX(-20deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.5;
+  }
+  100% {
+    transform: translateX(220%) skewX(-20deg);
+    opacity: 0;
+  }
+}
+
+@keyframes ada-spin-slow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ada-ring-ping {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.72;
+  }
+  100% {
+    transform: scale(1.48);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ada-pop-in {
+    animation: ada-pop-in 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .ada-toast-in {
+    animation: ada-toast-in 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .ada-overlay-in {
+    animation: ada-overlay-in 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .ada-energy-flow {
+    stroke-dasharray: 12 52;
+    animation: ada-energy-flow 2.4s linear infinite;
+  }
+
+  .ada-energy-flow-slow {
+    stroke-dasharray: 9 55;
+    animation: ada-energy-flow 3.4s linear infinite;
+  }
+
+  .ada-scan-sweep {
+    animation: ada-scan-sweep 3.2s ease-in-out infinite;
+  }
+
+  .ada-wave-bar {
+    transform-origin: center;
+    animation: ada-wave 0.95s ease-in-out infinite;
+  }
+
+  .ada-ambient-pulse {
+    animation: ada-ambient-pulse 6.5s ease-in-out infinite;
+  }
+
+  .ada-spin-slow {
+    animation: ada-spin-slow 24s linear infinite;
+  }
+
+  .ada-ring-ping {
+    animation: ada-ring-ping 2.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  }
+
+  .group:hover .ada-panel-glint {
+    animation: ada-panel-glint 900ms cubic-bezier(0.16, 1, 0.3, 1) 1;
+  }
+}

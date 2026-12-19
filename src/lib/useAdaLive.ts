@@ -1,0 +1,1036 @@
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { loadPreferredCameraId, savePreferredCameraId } from './storage';
+
+export type AdaLiveStatus =
+  | 'disconnected'
+  | 'connecting'
+  | 'listening'
+  | 'speaking'
+  | 'thinking'
+  | 'error';
+
+export interface AdaLiveToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface CameraDeviceOption {
+  deviceId: string;
+  label: string;
+}
+
+interface UseAdaLiveOptions {
+  getContextSummary: () => string;
+  onToolCall: (call: AdaLiveToolCall) => Promise<Record<string, unknown>>;
+}
+
+interface UseAdaLiveResult {
+  status: AdaLiveStatus;
+  isActive: boolean;
+  muted: boolean;
+  videoEnabled: boolean;
+  videoStream: MediaStream | null;
+  facingMode: 'user' | 'environment';
+  videoDevices: CameraDeviceOption[];
+  selectedCameraId: string;
+  activeCameraId: string;
+  activeCameraLabel: string;
+  inputTranscript: string;
+  outputTranscript: string;
+  error: string | null;
+  videoError: string | null;
+  disconnectedByVoice: boolean;
+  energyRef: MutableRefObject<number>;
+  start: (options?: { withVideo?: boolean }) => Promise<void>;
+  stop: () => void;
+  requestGracefulStop: (fromVoice?: boolean) => void;
+  toggleMute: () => void;
+  toggleVideo: (force?: boolean) => Promise<boolean>;
+  switchCamera: () => Promise<void>;
+  selectCamera: (deviceId: string) => Promise<void>;
+  refreshVideoDevices: () => Promise<void>;
+  sendText: (text: string) => boolean;
+  sendContext: (summary: string) => void;
+}
+
+const TARGET_INPUT_RATE = 16000;
+const OUTPUT_SAMPLE_RATE = 24000;
+const VIDEO_FRAME_INTERVAL_MS = 1000;
+const VIDEO_MAX_WIDTH = 640;
+
+function downsampleFloat32(
+  input: Float32Array,
+  sourceRate: number,
+  targetRate: number,
+): Float32Array {
+  if (sourceRate === targetRate || sourceRate <= targetRate) {
+    return input;
+  }
+  const ratio = sourceRate / targetRate;
+  const outputLength = Math.floor(input.length / ratio);
+  const result = new Float32Array(outputLength);
+  for (let i = 0; i < outputLength; i += 1) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(input.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    let count = 0;
+    for (let j = start; j < end; j += 1) {
+      sum += input[j];
+      count += 1;
+    }
+    result[i] = count > 0 ? sum / count : input[start] ?? 0;
+  }
+  return result;
+}
+
+function float32ToPcm16Base64(samples: Float32Array): string {
+  const bytes = new Uint8Array(samples.length * 2);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < samples.length; i += 1) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    const int16 = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+    view.setInt16(i * 2, int16, true);
+  }
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return window.btoa(binary);
+}
+
+function pcm16Base64ToFloat32(base64: string): Float32Array<ArrayBuffer> {
+  const binary = window.atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const sampleCount = Math.floor(bytes.byteLength / 2);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const floats = new Float32Array(new ArrayBuffer(sampleCount * 4));
+  for (let i = 0; i < sampleCount; i += 1) {
+    floats[i] = view.getInt16(i * 2, true) / 32768;
+  }
+  return floats;
+}
+
+function computeRms(samples: Float32Array): number {
+  if (samples.length === 0) return 0;
+  let sumSq = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    sumSq += samples[i] * samples[i];
+  }
+  return Math.min(1, Math.sqrt(sumSq / samples.length) * 3.8);
+}
+
+function formatMicError(err: unknown): string {
+  if (err && typeof err === 'object' && 'name' in err) {
+    const name = String((err as { name?: unknown }).name);
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      return 'Accès au microphone refusé. Autorisez le micro dans votre navigateur pour discuter avec Ada.';
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return 'Aucun microphone détecté sur cet appareil.';
+    }
+    if (name === 'NotReadableError') {
+      return 'Le microphone est déjà utilisé par une autre application.';
+    }
+  }
+  return 'Impossible d’ouvrir le microphone pour la discussion vocale.';
+}
+
+function formatCameraError(err: unknown): string {
+  if (err && typeof err === 'object' && 'name' in err) {
+    const name = String((err as { name?: unknown }).name);
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      return 'Accès à la caméra refusé. Autorisez la caméra dans votre navigateur pour montrer votre atelier à Ada.';
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return 'Aucune caméra détectée sur cet appareil.';
+    }
+    if (name === 'NotReadableError') {
+      return 'La caméra est déjà utilisée par une autre application.';
+    }
+  }
+  return 'Impossible d’ouvrir la caméra pour la vision en direct.';
+}
+
+export function useAdaLive({
+  getContextSummary,
+  onToolCall,
+}: UseAdaLiveOptions): UseAdaLiveResult {
+  const [status, setStatus] = useState<AdaLiveStatus>('disconnected');
+  const [muted, setMuted] = useState(false);
+  const [videoEnabled, setVideoEnabled] = useState(false);
+  const [videoStream, setVideoStream] = useState<MediaStream | null>(null);
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  const [videoDevices, setVideoDevices] = useState<CameraDeviceOption[]>([]);
+  const [selectedCameraId, setSelectedCameraId] = useState<string>(() => loadPreferredCameraId());
+  const [activeCameraId, setActiveCameraId] = useState<string>('');
+  const [activeCameraLabel, setActiveCameraLabel] = useState<string>('');
+  const [inputTranscript, setInputTranscript] = useState('');
+  const [outputTranscript, setOutputTranscript] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [videoError, setVideoError] = useState<string | null>(null);
+  const [disconnectedByVoice, setDisconnectedByVoice] = useState(false);
+
+  const energyRef = useRef(0);
+  const wsRef = useRef<WebSocket | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const inputCtxRef = useRef<AudioContext | null>(null);
+  const outputCtxRef = useRef<AudioContext | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const sourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const silentGainRef = useRef<GainNode | null>(null);
+  const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
+  const nextStartTimeRef = useRef(0);
+  const mutedRef = useRef(false);
+  const readyRef = useRef(false);
+  const statusRef = useRef<AdaLiveStatus>('disconnected');
+  const toolInFlightRef = useRef(0);
+  const turnJustResetOutputRef = useRef(false);
+  const getContextRef = useRef(getContextSummary);
+  const onToolCallRef = useRef(onToolCall);
+  const videoStreamRef = useRef<MediaStream | null>(null);
+  const videoCaptureElRef = useRef<HTMLVideoElement | null>(null);
+  const videoCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoIntervalRef = useRef<number | null>(null);
+  const videoEnabledRef = useRef(false);
+  const facingModeRef = useRef<'user' | 'environment'>('user');
+  const selectedCameraIdRef = useRef<string>(loadPreferredCameraId());
+  const videoDevicesRef = useRef<CameraDeviceOption[]>([]);
+  const activeCameraIdRef = useRef<string>('');
+  const disconnectPendingRef = useRef(false);
+  const disconnectTurnDoneRef = useRef(false);
+  const disconnectHasAudioRef = useRef(false);
+  const disconnectFromVoiceRef = useRef(false);
+  const disconnectTimerRef = useRef<number | null>(null);
+  const disconnectAfterAudioTimerRef = useRef<number | null>(null);
+  const unlockAudioHandlerRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    getContextRef.current = getContextSummary;
+  }, [getContextSummary]);
+
+  useEffect(() => {
+    onToolCallRef.current = onToolCall;
+  }, [onToolCall]);
+
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
+
+  const setStatusSync = useCallback((next: AdaLiveStatus) => {
+    statusRef.current = next;
+    setStatus(next);
+  }, []);
+
+  const stopPlaybackQueue = useCallback(() => {
+    for (const src of activeSourcesRef.current) {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // Déjà arrêté
+      }
+    }
+    activeSourcesRef.current.clear();
+    if (outputCtxRef.current) {
+      nextStartTimeRef.current = outputCtxRef.current.currentTime;
+    } else {
+      nextStartTimeRef.current = 0;
+    }
+    energyRef.current = 0;
+  }, []);
+
+  const refreshVideoDevices = useCallback(async () => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cams = devices
+        .filter((d) => d.kind === 'videoinput')
+        .map((d, idx) => ({
+          deviceId: d.deviceId,
+          label: d.label.trim() || `Caméra ${idx + 1}`,
+        }));
+      videoDevicesRef.current = cams;
+      setVideoDevices(cams);
+    } catch {
+      // Ignorer silencieusement
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshVideoDevices();
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.addEventListener) return;
+    const onChange = () => {
+      void refreshVideoDevices();
+    };
+    navigator.mediaDevices.addEventListener('devicechange', onChange);
+    return () => {
+      navigator.mediaDevices.removeEventListener('devicechange', onChange);
+    };
+  }, [refreshVideoDevices]);
+
+  const stopVideoCapture = useCallback(() => {
+    videoEnabledRef.current = false;
+    if (videoIntervalRef.current !== null) {
+      window.clearInterval(videoIntervalRef.current);
+      videoIntervalRef.current = null;
+    }
+    if (videoCaptureElRef.current) {
+      videoCaptureElRef.current.pause();
+      videoCaptureElRef.current.srcObject = null;
+      videoCaptureElRef.current = null;
+    }
+    if (videoStreamRef.current) {
+      for (const track of videoStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      videoStreamRef.current = null;
+    }
+    activeCameraIdRef.current = '';
+    setActiveCameraId('');
+    setActiveCameraLabel('');
+    setVideoStream(null);
+    setVideoEnabled(false);
+  }, []);
+
+  const sendCurrentVideoFrame = useCallback(() => {
+    if (!readyRef.current || !videoEnabledRef.current) return;
+    const wsCur = wsRef.current;
+    const videoEl = videoCaptureElRef.current;
+    if (!wsCur || wsCur.readyState !== WebSocket.OPEN || !videoEl) return;
+    if (videoEl.readyState < 2 || videoEl.videoWidth === 0 || videoEl.videoHeight === 0) return;
+
+    const scale = Math.min(1, VIDEO_MAX_WIDTH / videoEl.videoWidth);
+    const width = Math.max(160, Math.round(videoEl.videoWidth * scale));
+    const height = Math.max(120, Math.round(videoEl.videoHeight * scale));
+
+    let canvas = videoCanvasRef.current;
+    if (!canvas) {
+      canvas = document.createElement('canvas');
+      videoCanvasRef.current = canvas;
+    }
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(videoEl, 0, 0, width, height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+    const base64 = dataUrl.split(',')[1];
+    if (base64) {
+      wsCur.send(JSON.stringify({ type: 'video', data: base64, mimeType: 'image/jpeg' }));
+    }
+  }, []);
+
+  const startVideoCapture = useCallback(
+    async (mode?: 'user' | 'environment', explicitDeviceId?: string): Promise<boolean> => {
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        setVideoError('Ce navigateur ne permet pas la capture vidéo en direct.');
+        return false;
+      }
+
+      const targetMode = mode ?? facingModeRef.current;
+      const targetDeviceId =
+        explicitDeviceId !== undefined ? explicitDeviceId : selectedCameraIdRef.current;
+
+      stopVideoCapture();
+      setVideoError(null);
+
+      let camStream: MediaStream | null = null;
+      try {
+        if (targetDeviceId) {
+          try {
+            camStream = await navigator.mediaDevices.getUserMedia({
+              video: {
+                deviceId: { exact: targetDeviceId },
+                width: { ideal: 640 },
+                height: { ideal: 480 },
+              },
+              audio: false,
+            });
+          } catch (exactErr) {
+            const errName =
+              exactErr && typeof exactErr === 'object' && 'name' in exactErr
+                ? String((exactErr as { name?: unknown }).name)
+                : '';
+            // Si la caméra externe mémorisée a été débranchée, repli propre sur la caméra par défaut.
+            if (errName !== 'OverconstrainedError' && errName !== 'NotFoundError') {
+              throw exactErr;
+            }
+          }
+        }
+
+        if (!camStream) {
+          camStream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: targetMode },
+              width: { ideal: 640 },
+              height: { ideal: 480 },
+            },
+            audio: false,
+          });
+        }
+      } catch (err) {
+        setVideoError(formatCameraError(err));
+        return false;
+      }
+
+      const track = camStream.getVideoTracks()[0];
+      const trackSettings = track?.getSettings?.();
+      const resolvedId = trackSettings?.deviceId ?? '';
+      const resolvedLabel = track?.label?.trim() ?? '';
+
+      const videoEl = document.createElement('video');
+      videoEl.muted = true;
+      videoEl.playsInline = true;
+      videoEl.srcObject = camStream;
+      await videoEl.play().catch(() => {});
+
+      videoStreamRef.current = camStream;
+      videoCaptureElRef.current = videoEl;
+      videoEnabledRef.current = true;
+      facingModeRef.current = targetMode;
+      activeCameraIdRef.current = resolvedId;
+      setFacingMode(targetMode);
+      setActiveCameraId(resolvedId);
+      setActiveCameraLabel(resolvedLabel);
+      setVideoStream(camStream);
+      setVideoEnabled(true);
+
+      // Rafraîchit la liste pour afficher les vrais noms de caméras maintenant que l'accès est accordé.
+      void refreshVideoDevices();
+
+      // Envoie immédiatement une première image si la session est prête, puis 1 FPS max.
+      sendCurrentVideoFrame();
+      videoIntervalRef.current = window.setInterval(
+        sendCurrentVideoFrame,
+        VIDEO_FRAME_INTERVAL_MS,
+      );
+      return true;
+    },
+    [refreshVideoDevices, sendCurrentVideoFrame, stopVideoCapture],
+  );
+
+  const clearDisconnectTimers = useCallback(() => {
+    if (disconnectTimerRef.current !== null) {
+      window.clearTimeout(disconnectTimerRef.current);
+      disconnectTimerRef.current = null;
+    }
+    if (disconnectAfterAudioTimerRef.current !== null) {
+      window.clearTimeout(disconnectAfterAudioTimerRef.current);
+      disconnectAfterAudioTimerRef.current = null;
+    }
+    disconnectPendingRef.current = false;
+    disconnectTurnDoneRef.current = false;
+    disconnectHasAudioRef.current = false;
+  }, []);
+
+  const removeAudioUnlockListeners = useCallback(() => {
+    const handler = unlockAudioHandlerRef.current;
+    if (!handler) return;
+    window.removeEventListener('pointerdown', handler);
+    window.removeEventListener('keydown', handler);
+    unlockAudioHandlerRef.current = null;
+  }, []);
+
+  const teardownResources = useCallback(() => {
+    readyRef.current = false;
+    toolInFlightRef.current = 0;
+    clearDisconnectTimers();
+    removeAudioUnlockListeners();
+    stopVideoCapture();
+    stopPlaybackQueue();
+
+    if (processorRef.current) {
+      processorRef.current.onaudioprocess = null;
+      try {
+        processorRef.current.disconnect();
+      } catch {
+        // Ignorer
+      }
+      processorRef.current = null;
+    }
+
+    if (sourceNodeRef.current) {
+      try {
+        sourceNodeRef.current.disconnect();
+      } catch {
+        // Ignorer
+      }
+      sourceNodeRef.current = null;
+    }
+
+    if (silentGainRef.current) {
+      try {
+        silentGainRef.current.disconnect();
+      } catch {
+        // Ignorer
+      }
+      silentGainRef.current = null;
+    }
+
+    if (micStreamRef.current) {
+      for (const track of micStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      micStreamRef.current = null;
+    }
+
+    if (inputCtxRef.current) {
+      void inputCtxRef.current.close().catch(() => {});
+      inputCtxRef.current = null;
+    }
+
+    if (outputCtxRef.current) {
+      void outputCtxRef.current.close().catch(() => {});
+      outputCtxRef.current = null;
+    }
+
+    if (wsRef.current) {
+      const ws = wsRef.current;
+      wsRef.current = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.close();
+      }
+    }
+
+    energyRef.current = 0;
+  }, [clearDisconnectTimers, removeAudioUnlockListeners, stopPlaybackQueue, stopVideoCapture]);
+
+  const stop = useCallback(() => {
+    const wasVoice = disconnectFromVoiceRef.current;
+    disconnectFromVoiceRef.current = false;
+    teardownResources();
+    setMuted(false);
+    mutedRef.current = false;
+    setOutputTranscript('');
+    setInputTranscript('');
+    if (wasVoice) {
+      setDisconnectedByVoice(true);
+    }
+    setStatusSync('disconnected');
+  }, [setStatusSync, teardownResources]);
+
+  const finishGracefulDisconnectSoon = useCallback(() => {
+    if (disconnectAfterAudioTimerRef.current !== null) {
+      window.clearTimeout(disconnectAfterAudioTimerRef.current);
+    }
+    disconnectAfterAudioTimerRef.current = window.setTimeout(() => {
+      stop();
+    }, 550);
+  }, [stop]);
+
+  const requestGracefulStop = useCallback(
+    (fromVoice = true) => {
+      if (statusRef.current === 'disconnected') return;
+      disconnectPendingRef.current = true;
+      disconnectTurnDoneRef.current = false;
+      disconnectHasAudioRef.current = false;
+      disconnectFromVoiceRef.current = fromVoice;
+      // Stoppe l'envoi micro pendant qu'Ada dit au revoir pour éviter qu'un bruit ambiant n'interrompe sa phrase.
+      mutedRef.current = true;
+
+      // Filet de sécurité : garantit la déconnexion même si aucun audio d'au revoir ne suit.
+      if (disconnectTimerRef.current !== null) {
+        window.clearTimeout(disconnectTimerRef.current);
+      }
+      disconnectTimerRef.current = window.setTimeout(() => {
+        stop();
+      }, 9000);
+    },
+    [stop],
+  );
+
+  const playPcmChunk = useCallback(
+    (base64: string) => {
+      const ctx = outputCtxRef.current;
+      if (!ctx) return;
+
+      const floats = pcm16Base64ToFloat32(base64);
+      if (floats.length === 0) return;
+
+      if (disconnectPendingRef.current) {
+        disconnectHasAudioRef.current = true;
+        if (disconnectAfterAudioTimerRef.current !== null) {
+          window.clearTimeout(disconnectAfterAudioTimerRef.current);
+          disconnectAfterAudioTimerRef.current = null;
+        }
+      }
+
+      const buffer = ctx.createBuffer(1, floats.length, OUTPUT_SAMPLE_RATE);
+      buffer.copyToChannel(floats, 0);
+
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(ctx.destination);
+
+      const startAt = Math.max(nextStartTimeRef.current, ctx.currentTime + 0.02);
+      nextStartTimeRef.current = startAt + buffer.duration;
+      activeSourcesRef.current.add(src);
+      energyRef.current = Math.max(energyRef.current, computeRms(floats));
+
+      if (toolInFlightRef.current === 0) {
+        setStatusSync('speaking');
+      }
+
+      src.onended = () => {
+        activeSourcesRef.current.delete(src);
+        try {
+          src.disconnect();
+        } catch {
+          // Ignorer
+        }
+        if (activeSourcesRef.current.size === 0 && readyRef.current) {
+          energyRef.current = 0;
+          if (
+            disconnectPendingRef.current &&
+            disconnectTurnDoneRef.current &&
+            disconnectHasAudioRef.current
+          ) {
+            finishGracefulDisconnectSoon();
+            return;
+          }
+          setStatusSync(toolInFlightRef.current > 0 ? 'thinking' : 'listening');
+        }
+      };
+
+      src.start(startAt);
+    },
+    [finishGracefulDisconnectSoon, setStatusSync],
+  );
+
+  const start = useCallback(
+    async (options?: { withVideo?: boolean }) => {
+      if (
+        statusRef.current === 'connecting' ||
+        statusRef.current === 'listening' ||
+        statusRef.current === 'speaking' ||
+        statusRef.current === 'thinking'
+      ) {
+        if (options?.withVideo && !videoEnabledRef.current) {
+          await startVideoCapture();
+        }
+        return;
+      }
+
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        const msg = 'Ce navigateur ne permet pas la capture audio en temps réel.';
+        setError(msg);
+        setStatusSync('error');
+        return;
+      }
+
+      setError(null);
+      setVideoError(null);
+      setDisconnectedByVoice(false);
+      disconnectFromVoiceRef.current = false;
+      clearDisconnectTimers();
+      setInputTranscript('');
+      setOutputTranscript('');
+      turnJustResetOutputRef.current = false;
+      setStatusSync('connecting');
+
+      const [micResult] = await Promise.all([
+        navigator.mediaDevices
+          .getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          })
+          .then((s) => ({ ok: true as const, stream: s }))
+          .catch((err) => ({ ok: false as const, err })),
+        options?.withVideo ? startVideoCapture() : Promise.resolve(false),
+      ]);
+
+      if (!micResult.ok) {
+        stopVideoCapture();
+        setError(formatMicError(micResult.err));
+        setStatusSync('error');
+        return;
+      }
+      const stream = micResult.stream;
+
+    try {
+      const AudioCtxCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+
+      const inputCtx = new AudioCtxCtor({ sampleRate: TARGET_INPUT_RATE });
+      const outputCtx = new AudioCtxCtor({ sampleRate: OUTPUT_SAMPLE_RATE });
+
+      // Ne bloque pas le démarrage si le navigateur suspend l'audio avant le premier geste utilisateur.
+      void Promise.all([
+        inputCtx.state === 'suspended' ? inputCtx.resume().catch(() => {}) : Promise.resolve(),
+        outputCtx.state === 'suspended' ? outputCtx.resume().catch(() => {}) : Promise.resolve(),
+      ]);
+
+      if (inputCtx.state === 'suspended' || outputCtx.state === 'suspended') {
+        const unlock = () => {
+          void inputCtxRef.current?.resume().catch(() => {});
+          void outputCtxRef.current?.resume().catch(() => {});
+          removeAudioUnlockListeners();
+        };
+        removeAudioUnlockListeners();
+        unlockAudioHandlerRef.current = unlock;
+        window.addEventListener('pointerdown', unlock, { passive: true });
+        window.addEventListener('keydown', unlock, { passive: true });
+      }
+
+      micStreamRef.current = stream;
+      inputCtxRef.current = inputCtx;
+      outputCtxRef.current = outputCtx;
+      nextStartTimeRef.current = outputCtx.currentTime;
+
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${window.location.host}/api/live`);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        ws.send(
+          JSON.stringify({
+            type: 'start',
+            context: getContextRef.current(),
+          }),
+        );
+      };
+
+      ws.onmessage = (event) => {
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(String(event.data)) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+
+        if (msg.type === 'ready') {
+          readyRef.current = true;
+          setStatusSync('listening');
+          if (videoEnabledRef.current) {
+            sendCurrentVideoFrame();
+          }
+          return;
+        }
+
+        if (msg.type === 'audio' && typeof msg.data === 'string') {
+          playPcmChunk(msg.data);
+          return;
+        }
+
+        if (msg.type === 'input_transcript' && typeof msg.text === 'string') {
+          const text = msg.text;
+          setInputTranscript((prev) => {
+            if (turnJustResetOutputRef.current) {
+              turnJustResetOutputRef.current = false;
+              return text;
+            }
+            return prev ? `${prev}${text}` : text;
+          });
+          return;
+        }
+
+        if (msg.type === 'output_transcript' && typeof msg.text === 'string') {
+          const text = msg.text;
+          setOutputTranscript((prev) => (prev ? `${prev}${text}` : text));
+          return;
+        }
+
+        if (msg.type === 'interrupted') {
+          stopPlaybackQueue();
+          setOutputTranscript('');
+          if (readyRef.current) {
+            setStatusSync('listening');
+          }
+          return;
+        }
+
+        if (msg.type === 'turn_complete') {
+          turnJustResetOutputRef.current = true;
+          if (disconnectPendingRef.current) {
+            // Ignore un éventuel turn_complete intermédiaire avant que l'audio d'au revoir n'ait commencé.
+            if (!disconnectHasAudioRef.current) {
+              return;
+            }
+            disconnectTurnDoneRef.current = true;
+            if (activeSourcesRef.current.size === 0) {
+              finishGracefulDisconnectSoon();
+            }
+            return;
+          }
+          if (activeSourcesRef.current.size === 0 && readyRef.current) {
+            setStatusSync(toolInFlightRef.current > 0 ? 'thinking' : 'listening');
+          }
+          return;
+        }
+
+        if (
+          msg.type === 'tool_call' &&
+          typeof msg.id === 'string' &&
+          typeof msg.name === 'string'
+        ) {
+          const call: AdaLiveToolCall = {
+            id: msg.id,
+            name: msg.name,
+            args:
+              typeof msg.args === 'object' && msg.args !== null
+                ? (msg.args as Record<string, unknown>)
+                : {},
+          };
+          toolInFlightRef.current += 1;
+          setStatusSync('thinking');
+
+          void onToolCallRef
+            .current(call)
+            .then((response) => {
+              if (wsRef.current?.readyState === WebSocket.OPEN) {
+                wsRef.current.send(
+                  JSON.stringify({
+                    type: 'tool_response',
+                    id: call.id,
+                    name: call.name,
+                    response,
+                  }),
+                );
+              }
+            })
+            .catch((err: unknown) => {
+              if (wsRef.current?.readyState === WebSocket.OPEN) {
+                wsRef.current.send(
+                  JSON.stringify({
+                    type: 'tool_response',
+                    id: call.id,
+                    name: call.name,
+                    response: {
+                      ok: false,
+                      error: err instanceof Error ? err.message : 'Erreur lors de l’action.',
+                    },
+                  }),
+                );
+              }
+            })
+            .finally(() => {
+              toolInFlightRef.current = Math.max(0, toolInFlightRef.current - 1);
+              if (readyRef.current) {
+                if (activeSourcesRef.current.size > 0) {
+                  setStatusSync('speaking');
+                } else {
+                  setStatusSync('listening');
+                }
+              }
+            });
+          return;
+        }
+
+        if (msg.type === 'error' && typeof msg.message === 'string') {
+          setError(msg.message);
+          teardownResources();
+          setStatusSync('error');
+          return;
+        }
+
+        if (msg.type === 'closed') {
+          if (statusRef.current !== 'error') {
+            teardownResources();
+            setStatusSync('disconnected');
+          }
+        }
+      };
+
+      ws.onerror = () => {
+        if (statusRef.current !== 'error') {
+          setError('Impossible de joindre la session vocale d’Ada.');
+          teardownResources();
+          setStatusSync('error');
+        }
+      };
+
+      ws.onclose = () => {
+        if (wsRef.current === ws) {
+          teardownResources();
+          if (statusRef.current !== 'error') {
+            setStatusSync('disconnected');
+          }
+        }
+      };
+
+      const sourceNode = inputCtx.createMediaStreamSource(stream);
+      const processor = inputCtx.createScriptProcessor(4096, 1, 1);
+      const silentGain = inputCtx.createGain();
+      silentGain.gain.value = 0;
+
+      processor.onaudioprocess = (e) => {
+        if (!readyRef.current || mutedRef.current) return;
+        const wsCur = wsRef.current;
+        if (!wsCur || wsCur.readyState !== WebSocket.OPEN) return;
+
+        const raw = e.inputBuffer.getChannelData(0);
+        const rms = computeRms(raw);
+        if (activeSourcesRef.current.size === 0) {
+          energyRef.current = rms;
+        }
+
+        // Réinitialise proprement les sous-titres d'Ada quand l'utilisateur reprend la parole
+        if (rms > 0.14 && turnJustResetOutputRef.current && activeSourcesRef.current.size === 0) {
+          turnJustResetOutputRef.current = false;
+          setOutputTranscript('');
+        }
+
+        const pcmSamples = downsampleFloat32(raw, inputCtx.sampleRate, TARGET_INPUT_RATE);
+        const base64 = float32ToPcm16Base64(pcmSamples);
+        wsCur.send(JSON.stringify({ type: 'audio', data: base64 }));
+      };
+
+      sourceNode.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(inputCtx.destination);
+
+      sourceNodeRef.current = sourceNode;
+      processorRef.current = processor;
+      silentGainRef.current = silentGain;
+    } catch {
+      for (const track of stream.getTracks()) {
+        track.stop();
+      }
+      teardownResources();
+      setError('Erreur d’initialisation audio. Réessayez dans un instant.');
+      setStatusSync('error');
+    }
+  }, [
+    clearDisconnectTimers,
+    finishGracefulDisconnectSoon,
+    playPcmChunk,
+    removeAudioUnlockListeners,
+    sendCurrentVideoFrame,
+    setStatusSync,
+    startVideoCapture,
+    stopPlaybackQueue,
+    stopVideoCapture,
+    teardownResources,
+  ]);
+
+  const toggleVideo = useCallback(
+    async (force?: boolean): Promise<boolean> => {
+      const wantOn = typeof force === 'boolean' ? force : !videoEnabledRef.current;
+      if (!wantOn) {
+        stopVideoCapture();
+        return false;
+      }
+      if (statusRef.current === 'disconnected' || statusRef.current === 'error') {
+        await start({ withVideo: true });
+        return videoEnabledRef.current;
+      }
+      return startVideoCapture();
+    },
+    [start, startVideoCapture, stopVideoCapture],
+  );
+
+  const selectCamera = useCallback(
+    async (deviceId: string) => {
+      selectedCameraIdRef.current = deviceId;
+      setSelectedCameraId(deviceId);
+      savePreferredCameraId(deviceId);
+      if (videoEnabledRef.current) {
+        await startVideoCapture(facingModeRef.current, deviceId);
+      }
+    },
+    [startVideoCapture],
+  );
+
+  const switchCamera = useCallback(async () => {
+    const devices = videoDevicesRef.current;
+    if (devices.length >= 2) {
+      const currentId = activeCameraIdRef.current || selectedCameraIdRef.current;
+      const currentIndex = devices.findIndex((d) => d.deviceId === currentId);
+      const next = devices[(currentIndex + 1) % devices.length];
+      await selectCamera(next.deviceId);
+      return;
+    }
+    const nextMode: 'user' | 'environment' =
+      facingModeRef.current === 'user' ? 'environment' : 'user';
+    await startVideoCapture(nextMode, '');
+  }, [selectCamera, startVideoCapture]);
+
+  const toggleMute = useCallback(() => {
+    setMuted((prev) => {
+      const next = !prev;
+      mutedRef.current = next;
+      if (next && activeSourcesRef.current.size === 0) {
+        energyRef.current = 0;
+      }
+      return next;
+    });
+  }, []);
+
+  const sendText = useCallback((text: string): boolean => {
+    const trimmed = text.trim();
+    if (!trimmed) return false;
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !readyRef.current) {
+      return false;
+    }
+    setInputTranscript(trimmed);
+    setOutputTranscript('');
+    turnJustResetOutputRef.current = false;
+    ws.send(JSON.stringify({ type: 'text', text: trimmed }));
+    return true;
+  }, []);
+
+  const sendContext = useCallback((summary: string) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !readyRef.current) return;
+    ws.send(JSON.stringify({ type: 'context', summary }));
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      teardownResources();
+    };
+  }, [teardownResources]);
+
+  const isActive =
+    status === 'connecting' ||
+    status === 'listening' ||
+    status === 'speaking' ||
+    status === 'thinking';
+
+  return {
+    status,
+    isActive,
+    muted,
+    videoEnabled,
+    videoStream,
+    facingMode,
+    videoDevices,
+    selectedCameraId,
+    activeCameraId,
+    activeCameraLabel,
+    inputTranscript,
+    outputTranscript,
+    error,
+    videoError,
+    disconnectedByVoice,
+    energyRef,
+    start,
+    stop,
+    requestGracefulStop,
+    toggleMute,
+    toggleVideo,
+    switchCamera,
+    selectCamera,
+    refreshVideoDevices,
+    sendText,
+    sendContext,
+  };
+}

@@ -32,16 +32,39 @@ import {
   type ComparisonRow,
   type ConversationMessage,
   type InventoryItem,
+  type MemoryCategory,
+  type MemoryNote,
   type ProjectIdea,
   type ProjectRecord,
   type ProjectVersionSnapshot,
+  type AdaEmotion,
+  type AdaFaceReference,
+  type AdaIdentitySettings,
+  type UserProfile,
+  type CivilityStyle,
 } from './types/ada';
 import {
+  apiAssimilateAdaFace,
   apiClarifyProject,
   apiGenerateProjectPlan,
+  apiGetAuthStatus,
+  apiLogout,
   apiReviseProjectPlan,
   ClientApiError,
+  setOnUnauthorizedHandler,
+  type QuotaStatus,
 } from './lib/api';
+import {
+  extractDominantPaletteFromDataUrl,
+  formatAdaFaceForPrompt,
+  getActiveAdaFaceReference,
+  getBuiltinFaceUrl,
+  isBuiltinFaceId,
+  loadAdaIdentity,
+  MBIGOU_ADA_FACE_ID,
+  MBIGOU_ADA_FACE_URL,
+  saveAdaIdentity,
+} from './lib/adaFace';
 import { useAdaLive, type AdaLiveToolCall } from './lib/useAdaLive';
 import {
   buildComparisonRows,
@@ -50,25 +73,46 @@ import {
   triggerFileDownload,
 } from './lib/matching';
 import {
+  buildBackupZipBlob,
+  restoreBackupFile,
+  triggerBlobDownload,
+} from './lib/backup';
+import {
   clearConversationHistory,
   clearHudOffsets,
+  clearMemoryNotes,
   clearWorkspaceStorage,
   createEmptyWorkspace,
   createId,
   formatConversationMemoryForPrompt,
+  formatStructuredMemoryForPrompt,
+  formatUserProfileForPrompt,
+  getFrenchGreeting,
   loadConversationHistory,
   loadHudOffsets,
+  loadMemoryNotes,
   loadProjectDraft,
+  loadUserProfile,
   loadWorkspace,
   saveConversationHistory,
   saveHudOffsets,
+  saveMemoryNotes,
   saveProjectDraft,
+  saveUserProfile,
   saveWorkspace,
   type HudNodeId,
   type HudNodeOffsets,
 } from './lib/storage';
-import { clearAllPhotos } from './lib/photoDb';
+import {
+  clearAllPhotos,
+  compressImageToDataUrl,
+  deletePhoto,
+  getPhoto,
+  savePhoto,
+} from './lib/photoDb';
 import { HexBackground } from './components/HexBackground';
+import { AuthGate } from './components/AuthGate';
+import { HudTerminal, type HudLogEntry, type HudLogTone } from './components/HudTerminal';
 import { HolographicSphere, type HologramState } from './components/HolographicSphere';
 import { HudPanel } from './components/HudPanel';
 import { SpatialConnectors } from './components/SpatialConnectors';
@@ -122,17 +166,172 @@ export default function App() {
   const [aiError, setAiError] = useState<string | null>(null);
   const [lastFailedAction, setLastFailedAction] = useState<'clarify' | 'plan' | null>(null);
   const [pendingValidation, setPendingValidation] = useState<PendingValidation | null>(null);
+  const [authState, setAuthState] = useState<'checking' | 'setup' | 'login' | 'authenticated'>('checking');
+  const [authEnvManaged, setAuthEnvManaged] = useState(false);
+  const [authCheckError, setAuthCheckError] = useState<string | null>(null);
+  const [quota, setQuota] = useState<QuotaStatus | null>(null);
   const [conversation, setConversation] = useState<ConversationMessage[]>(() => loadConversationHistory());
   const conversationRef = useRef<ConversationMessage[]>(conversation);
+  const [memoryNotes, setMemoryNotes] = useState<MemoryNote[]>(() => loadMemoryNotes());
+  const memoryNotesRef = useRef<MemoryNote[]>(memoryNotes);
+  const [userProfile, setUserProfile] = useState<UserProfile>(() => loadUserProfile());
+  const userProfileRef = useRef<UserProfile>(userProfile);
+  const [adaIdentity, setAdaIdentity] = useState<AdaIdentitySettings>(() => loadAdaIdentity());
+  const adaIdentityRef = useRef<AdaIdentitySettings>(adaIdentity);
+  const [activeFaceUrl, setActiveFaceUrl] = useState<string>(MBIGOU_ADA_FACE_URL);
+  const [astraEmotion, setAstraEmotion] = useState<AdaEmotion>('neutre');
+  const emotionResetTimerRef = useRef<number | null>(null);
+  const [hudLogs, setHudLogs] = useState<HudLogEntry[]>([]);
+  const lastLoggedLiveStatusRef = useRef<string>('');
   const [hudOffsets, setHudOffsets] = useState<HudNodeOffsets>(() => loadHudOffsets());
   const [draggingNodeId, setDraggingNodeId] = useState<HudNodeId | null>(null);
   const hudOffsetsRef = useRef<HudNodeOffsets>(hudOffsets);
   const draggingCleanupRef = useRef<(() => void) | null>(null);
 
+  const pushHudLog = useCallback((tag: string, message: string, tone: HudLogTone = 'info') => {
+    const clean = message.replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    const now = new Date().toISOString();
+    setHudLogs((prev) => {
+      const last = prev[prev.length - 1];
+      if (last && last.tag === tag && last.message === clean) return prev;
+      return [
+        ...prev,
+        { id: createId('log'), timestamp: now, tag: tag.toUpperCase().slice(0, 10), message: clean, tone },
+      ].slice(-24);
+    });
+  }, []);
+
   useEffect(() => {
     conversationRef.current = conversation;
     saveConversationHistory(conversation);
   }, [conversation]);
+
+  useEffect(() => {
+    memoryNotesRef.current = memoryNotes;
+    saveMemoryNotes(memoryNotes);
+  }, [memoryNotes]);
+
+  useEffect(() => {
+    userProfileRef.current = userProfile;
+    saveUserProfile(userProfile);
+  }, [userProfile]);
+
+  useEffect(() => {
+    adaIdentityRef.current = adaIdentity;
+    saveAdaIdentity(adaIdentity);
+  }, [adaIdentity]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const activeRef = getActiveAdaFaceReference(adaIdentity);
+    if (isBuiltinFaceId(activeRef.id)) {
+      setActiveFaceUrl(getBuiltinFaceUrl(activeRef.id));
+      return;
+    }
+    void getPhoto(activeRef.photoId).then((url) => {
+      if (cancelled) return;
+      setActiveFaceUrl(url ?? MBIGOU_ADA_FACE_URL);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [adaIdentity.activeFaceId, adaIdentity.references]);
+
+  const handleUpdateAdaIdentity = useCallback((patch: Partial<AdaIdentitySettings>) => {
+    setAdaIdentity((prev) => {
+      const next: AdaIdentitySettings = { ...prev, ...patch };
+      adaIdentityRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const handleUpdateUserProfile = useCallback((patch: Partial<UserProfile>) => {
+    setUserProfile((prev) => {
+      const next: UserProfile = {
+        displayName:
+          typeof patch.displayName === 'string'
+            ? patch.displayName.slice(0, 60)
+            : prev.displayName,
+        salutation:
+          typeof patch.salutation === 'string'
+            ? patch.salutation.slice(0, 40)
+            : prev.salutation,
+        civilityStyle: patch.civilityStyle ?? prev.civilityStyle,
+      };
+      userProfileRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const checkAuthStatus = useCallback(async () => {
+    setAuthCheckError(null);
+    setAuthState('checking');
+    try {
+      const status = await apiGetAuthStatus();
+      setAuthEnvManaged(Boolean(status.envManaged));
+      if (status.quota) setQuota(status.quota);
+      setAuthState(status.needsSetup ? 'setup' : 'login');
+    } catch (err) {
+      setAuthCheckError(
+        err instanceof ClientApiError
+          ? err.message
+          : 'Impossible de joindre le serveur Astra pour le moment.',
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkAuthStatus();
+  }, [checkAuthStatus]);
+
+  const handleAddMemoryNote = useCallback((category: MemoryCategory, text: string) => {
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (clean.length < 2) return;
+    const now = new Date().toISOString();
+    const note: MemoryNote = {
+      id: createId('mem'),
+      category,
+      text: clean.slice(0, 320),
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    setMemoryNotes((prev) => {
+      const next = [note, ...prev].slice(0, 80);
+      memoryNotesRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const handleUpdateMemoryNote = useCallback(
+    (id: string, patch: Partial<Pick<MemoryNote, 'text' | 'category' | 'active'>>) => {
+      const now = new Date().toISOString();
+      setMemoryNotes((prev) => {
+        const next = prev.map((n) =>
+          n.id === id
+            ? {
+                ...n,
+                ...patch,
+                text: typeof patch.text === 'string' ? patch.text.slice(0, 320) : n.text,
+                updatedAt: now,
+              }
+            : n,
+        );
+        memoryNotesRef.current = next;
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleDeleteMemoryNote = useCallback((id: string) => {
+    setMemoryNotes((prev) => {
+      const next = prev.filter((n) => n.id !== id);
+      memoryNotesRef.current = next;
+      return next;
+    });
+  }, []);
 
   const appendConversationMessage = useCallback((role: 'user' | 'ada', text: string) => {
     const clean = text.replace(/\s+/g, ' ').trim();
@@ -176,7 +375,7 @@ export default function App() {
       return {
         ['--hud-x' as string]: `${off.x}px`,
         ['--hud-y' as string]: `${off.y}px`,
-        zIndex: isDragged ? 32 : undefined,
+        zIndex: isDragged ? (id === 'terminal' ? 45 : 32) : undefined,
         transition: isDragged ? 'none' : 'transform 320ms cubic-bezier(0.16, 1, 0.3, 1)',
       };
     },
@@ -184,7 +383,8 @@ export default function App() {
   );
 
   const startHudDrag = useCallback((id: HudNodeId, event: ReactPointerEvent<HTMLDivElement>) => {
-    if (typeof window === 'undefined' || window.innerWidth < 1024) return;
+    if (typeof window === 'undefined') return;
+    if (id !== 'terminal' && window.innerWidth < 1024) return;
     if (event.button !== 0 && event.pointerType === 'mouse') return;
 
     const el = document.querySelector<HTMLElement>(`[data-hud-node="${id}"]`);
@@ -201,10 +401,13 @@ export default function App() {
     // Limites calculées pour garder chaque carte entièrement visible à l'écran
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const minX = startOff.x + (16 - startRect.left);
-    const maxX = startOff.x + (vw - 16 - startRect.right);
-    const minY = startOff.y + (108 - startRect.top);
-    const maxY = startOff.y + (vh - 88 - startRect.bottom);
+    const sideMargin = id === 'terminal' ? 10 : 16;
+    const topMargin = id === 'terminal' ? 12 : 108;
+    const bottomMargin = id === 'terminal' ? 16 : 88;
+    const minX = startOff.x + (sideMargin - startRect.left);
+    const maxX = startOff.x + (vw - sideMargin - startRect.right);
+    const minY = startOff.y + (topMargin - startRect.top);
+    const maxY = startOff.y + (vh - bottomMargin - startRect.bottom);
 
     let liveX = startOff.x;
     let liveY = startOff.y;
@@ -294,6 +497,82 @@ export default function App() {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     setToast(null);
   }, []);
+
+  const handleAssimilateAdaFace = useCallback(
+    async (file: File): Promise<{ ok: boolean; message: string }> => {
+      pushHudLog('NEURAL', `Lecture du portrait « ${file.name} »…`, 'active');
+      const { dataUrl, mimeType } = await compressImageToDataUrl(file, 768, 0.88);
+      const [palette, analysis] = await Promise.all([
+        extractDominantPaletteFromDataUrl(dataUrl),
+        apiAssimilateAdaFace(dataUrl, mimeType),
+      ]);
+
+      if (!analysis.containsFace) {
+        pushHudLog('NEURAL', 'Aucun visage clairement détecté sur cette image', 'warn');
+        return {
+          ok: false,
+          message:
+            analysis.description ||
+            'Aucun visage clairement identifiable sur cette image. Choisissez un portrait plus net.',
+        };
+      }
+
+      const id = createId('face');
+      const photoId = `adaface_${id}`;
+      await savePhoto(photoId, dataUrl);
+
+      const newRef: AdaFaceReference = {
+        id,
+        label: analysis.label || file.name.replace(/\.[^.]+$/, '').slice(0, 48),
+        photoId,
+        addedAt: new Date().toISOString(),
+        palette,
+        description: analysis.description,
+        traits: analysis.traits,
+        confidence: analysis.confidence,
+      };
+
+      setAdaIdentity((prev) => {
+        const next: AdaIdentitySettings = {
+          ...prev,
+          activeFaceId: id,
+          showFaceInCore: true,
+          references: [newRef, ...prev.references].slice(0, 10),
+        };
+        adaIdentityRef.current = next;
+        return next;
+      });
+      lastSentContextRef.current = '';
+      pushHudLog('NEURAL', `Visage assimilé : « ${newRef.label} » (${analysis.confidence}%)`, 'ok');
+      showToast(`Nouveau visage assimilé : « ${newRef.label} ».`);
+      return {
+        ok: true,
+        message: `Visage reconnu (${analysis.confidence}%) et intégré au noyau : « ${newRef.label} ». ${analysis.description}`,
+      };
+    },
+    [pushHudLog, showToast],
+  );
+
+  const handleDeleteAdaFace = useCallback(
+    (id: string) => {
+      if (isBuiltinFaceId(id)) return;
+      const target = adaIdentityRef.current.references.find((r) => r.id === id);
+      if (target) void deletePhoto(target.photoId);
+      setAdaIdentity((prev) => {
+        const remaining = prev.references.filter((r) => r.id !== id);
+        const next: AdaIdentitySettings = {
+          ...prev,
+          references: remaining,
+          activeFaceId: prev.activeFaceId === id ? MBIGOU_ADA_FACE_ID : prev.activeFaceId,
+        };
+        adaIdentityRef.current = next;
+        return next;
+      });
+      pushHudLog('NEURAL', 'Portrait retiré de la bibliothèque visuelle', 'info');
+      showToast('Portrait retiré.', { tone: 'info' });
+    },
+    [pushHudLog, showToast],
+  );
 
   const resetSingleHudNode = useCallback(
     (id: HudNodeId) => {
@@ -412,11 +691,17 @@ export default function App() {
       .slice(0, 12)
       .map((item) => `${item.name} (${item.quantity})`)
       .join(', ');
+    const profileBlock = formatUserProfileForPrompt(userProfileRef.current);
+    const faceBlock = formatAdaFaceForPrompt(adaIdentityRef.current);
+    const structuredMemoryBlock = formatStructuredMemoryForPrompt(memoryNotesRef.current);
     const memoryBlock = formatConversationMemoryForPrompt(conversationRef.current);
 
     if (!proj) {
       return [
+        profileBlock,
+        faceBlock,
         `Aucun projet actif. ${ws.projects.length} projet(s) enregistré(s). Inventaire local : ${ws.inventory.length} référence(s)${invSample ? ` (${invSample})` : ''}.`,
+        structuredMemoryBlock,
         memoryBlock,
       ]
         .filter(Boolean)
@@ -430,6 +715,8 @@ export default function App() {
     const ideas = (proj.ideas ?? []).slice(0, 5).map((i) => i.title).join(', ');
 
     return [
+      profileBlock,
+      faceBlock,
       `Projet actif : « ${proj.title} » (version v${proj.currentVersion}).`,
       proj.summary ? `Résumé : ${proj.summary}` : '',
       `Phases : ${phases || 'aucune'}.`,
@@ -440,6 +727,7 @@ export default function App() {
       pendingValidationRef.current
         ? `VALIDATION EN ATTENTE À L’ÉCRAN (${pendingValidationRef.current.kind}) : l’utilisateur peut confirmer en disant « oui » / « valide » ou annuler en disant « non » / « annule » (utilise l’outil repondre_validation).`
         : '',
+      structuredMemoryBlock,
       memoryBlock,
     ]
       .filter(Boolean)
@@ -462,6 +750,22 @@ export default function App() {
   const handleLiveToolCall = useCallback(
     async (call: AdaLiveToolCall): Promise<Record<string, unknown>> => {
       const proj = activeProjectRef.current;
+      const toolHudLabels: Record<string, string> = {
+        ouvrir_panneau: `Ouverture du panneau « ${String(call.args.panneau ?? '')} »`,
+        scanner_inventaire: 'Ouverture du scanner photo d’inventaire',
+        creer_projet: 'Préparation d’un nouveau projet (validation requise)',
+        reviser_projet: 'Proposition de révision du plan (validation requise)',
+        ajouter_idee: 'Ajout d’une idée au projet (validation requise)',
+        cocher_prochaine_etape: 'Validation de la prochaine étape demandée',
+        proposer_ajout_inventaire: `Ajout proposé : ${String(call.args.nom ?? 'pièce')}`,
+        memoriser_info: 'Demande de mémorisation durable',
+        repondre_validation: `Réponse vocale à la validation : ${String(call.args.decision ?? '')}`,
+        basculer_camera_direct:
+          call.args.actif === false ? 'Arrêt de la caméra en direct' : 'Activation de la caméra en direct',
+      };
+      if (toolHudLabels[call.name]) {
+        pushHudLog('ACTION', toolHudLabels[call.name], 'active');
+      }
 
       if (call.name === 'ouvrir_panneau') {
         const raw = typeof call.args.panneau === 'string' ? call.args.panneau.toLowerCase().trim() : '';
@@ -662,25 +966,149 @@ export default function App() {
         };
       }
 
+      if (call.name === 'memoriser_info') {
+        const rawCat = typeof call.args.categorie === 'string' ? call.args.categorie.toLowerCase().trim() : '';
+        const allowedCats: MemoryCategory[] = [
+          'decision',
+          'preference',
+          'contrainte',
+          'priorite',
+          'rappel',
+        ];
+        const category: MemoryCategory = allowedCats.includes(rawCat as MemoryCategory)
+          ? (rawCat as MemoryCategory)
+          : 'decision';
+        const texte = typeof call.args.texte === 'string' ? call.args.texte.trim() : '';
+        if (texte.length < 3) {
+          return { ok: false, error: 'Texte à mémoriser trop court.' };
+        }
+        setPendingValidation({
+          id: createId('val'),
+          kind: 'save_memory',
+          source: 'voice',
+          category,
+          text: texte.slice(0, 320),
+        });
+        return {
+          ok: true,
+          enAttenteValidation: true,
+          message:
+            'Fiche de validation affichée pour enregistrer cette information en mémoire durable. Demande brièvement confirmation à l’utilisateur.',
+        };
+      }
+
+      if (call.name === 'mettre_a_jour_profil') {
+        const nom = typeof call.args.nom === 'string' ? call.args.nom.trim() : '';
+        const appelation =
+          typeof call.args.appelation === 'string' ? call.args.appelation.trim() : '';
+        const rawStyle =
+          typeof call.args.style === 'string' ? call.args.style.trim().toLowerCase() : '';
+        const allowedStyles: CivilityStyle[] = [
+          'vouvoiement_majestueux',
+          'vouvoiement_chaleureux',
+          'tutoiement_complice',
+        ];
+        const patch: Partial<UserProfile> = {};
+        if (nom) patch.displayName = nom;
+        if (appelation) patch.salutation = appelation;
+        if (allowedStyles.includes(rawStyle as CivilityStyle)) {
+          patch.civilityStyle = rawStyle as CivilityStyle;
+        }
+        handleUpdateUserProfile(patch);
+        const merged = { ...userProfileRef.current, ...patch };
+        pushHudLog(
+          'PROFIL',
+          `Identité mémorisée : ${merged.salutation ? `${merged.salutation} ` : ''}${merged.displayName || 'utilisateur'}`,
+          'ok',
+        );
+        showToast(
+          `Enchantée${merged.displayName ? `, ${merged.displayName}` : ''} — profil enregistré.`,
+        );
+        return {
+          ok: true,
+          profil: merged,
+          message:
+            'Profil enregistré durablement. Accuse réception avec élégance et naturel en utilisant son nom ou sa formule préférée.',
+        };
+      }
+
+      if (call.name === 'exprimer_emotion') {
+        const raw = typeof call.args.emotion === 'string' ? call.args.emotion.trim().toLowerCase() : '';
+        const allowedEmotions: AdaEmotion[] = [
+          'neutre',
+          'sourire',
+          'curieuse',
+          'concentree',
+          'empathique',
+          'enthousiaste',
+          'apaisante',
+        ];
+        const nextEmotion: AdaEmotion = allowedEmotions.includes(raw as AdaEmotion)
+          ? (raw as AdaEmotion)
+          : 'neutre';
+        setAstraEmotion(nextEmotion);
+        if (emotionResetTimerRef.current) {
+          window.clearTimeout(emotionResetTimerRef.current);
+        }
+        if (nextEmotion !== 'neutre') {
+          emotionResetTimerRef.current = window.setTimeout(() => {
+            setAstraEmotion('neutre');
+          }, 9500);
+          pushHudLog('ÉMOTION', `Expression active : ${nextEmotion}`, 'info');
+        }
+        return { ok: true, emotion: nextEmotion };
+      }
+
       if (call.name === 'se_deconnecter') {
+        pushHudLog('SYS', 'Mise en veille demandée par la voix', 'info');
         requestGracefulStopRef.current?.(true);
         return {
           ok: true,
           message:
-            'Déconnexion en attente : réponds maintenant à l’oral par une courte phrase naturelle comme « Ok, d’accord, pas de souci, à bientôt ! ». La connexion se coupera juste après que tu auras fini de parler.',
+            'Déconnexion en attente : réponds maintenant à l’oral par une courte formule de congé élégante et chaleureuse adaptée à l’heure. La connexion se coupera juste après que tu auras fini de parler.',
         };
       }
 
       return { ok: false, error: `Outil inconnu : ${call.name}` };
     },
-    [appendConversationMessage, showToast],
+    [appendConversationMessage, handleUpdateUserProfile, pushHudLog, showToast],
   );
 
   const live = useAdaLive({
     getContextSummary: buildContextSummary,
     onToolCall: handleLiveToolCall,
     onTurnMessage: appendConversationMessage,
+    onQuotaUpdate: setQuota,
   });
+
+  const liveStopRef = useRef(live.stop);
+  useEffect(() => {
+    liveStopRef.current = live.stop;
+  }, [live.stop]);
+
+  const handleLockSession = useCallback(async () => {
+    liveStopRef.current();
+    lastSentContextRef.current = '';
+    autoStartedRef.current = false;
+    setOverlay('none');
+    await apiLogout();
+    setAuthState('login');
+    showToast('Session verrouillée. Vos données locales restent conservées.', { tone: 'info' });
+  }, [showToast]);
+
+  useEffect(() => {
+    setOnUnauthorizedHandler(() => {
+      liveStopRef.current();
+      lastSentContextRef.current = '';
+      autoStartedRef.current = false;
+      setOverlay('none');
+      setAuthState('login');
+      showToast('Session expirée : saisissez à nouveau votre code d’accès.', { tone: 'info' });
+    });
+    return () => {
+      setOnUnauthorizedHandler(null);
+    };
+  }, [showToast]);
 
   useEffect(() => {
     toggleVideoRef.current = live.toggleVideo;
@@ -690,31 +1118,57 @@ export default function App() {
     requestGracefulStopRef.current = live.requestGracefulStop;
   }, [live.requestGracefulStop]);
 
-  // Démarrage automatique du micro et de la caméra dès l'ouverture (sans clic requis)
+  // Démarrage automatique du micro et de la caméra uniquement après authentification
   useEffect(() => {
+    if (authState !== 'authenticated') return;
     if (autoStartedRef.current) return;
     autoStartedRef.current = true;
     void live.start({ withVideo: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [authState]);
 
   useEffect(() => {
     if (live.disconnectedByVoice) {
-      showToast('Ada s’est déconnectée.', { tone: 'info' });
+      pushHudLog('VOIX', 'Session clôturée — Astra en veille', 'info');
+      showToast('Astra s’est déconnectée.', { tone: 'info' });
     }
-  }, [live.disconnectedByVoice, showToast]);
+  }, [live.disconnectedByVoice, pushHudLog, showToast]);
 
   useEffect(() => {
     if (live.error) {
+      pushHudLog('ERR', live.error, 'error');
       showToast(live.error, { tone: 'error' });
     }
-  }, [live.error, showToast]);
+  }, [live.error, pushHudLog, showToast]);
 
   useEffect(() => {
     if (live.videoError) {
+      pushHudLog('CAM', live.videoError, 'warn');
       showToast(live.videoError, { tone: 'error' });
     }
-  }, [live.videoError, showToast]);
+  }, [live.videoError, pushHudLog, showToast]);
+
+  useEffect(() => {
+    if (live.reconnectingAttempt > 0) {
+      pushHudLog('RÉSEAU', `Reconnexion automatique (${live.reconnectingAttempt}/2)…`, 'warn');
+    }
+  }, [live.reconnectingAttempt, pushHudLog]);
+
+  useEffect(() => {
+    if (lastLoggedLiveStatusRef.current === live.status) return;
+    lastLoggedLiveStatusRef.current = live.status;
+    if (live.status === 'connecting') {
+      pushHudLog('VOIX', 'Acquisition du billet sécurisé & liaison…', 'active');
+    } else if (live.status === 'listening') {
+      pushHudLog('AUDIO', 'Canal vocal ouvert — à l’écoute', 'ok');
+    } else if (live.status === 'thinking') {
+      pushHudLog('IA', 'Traitement de la demande…', 'active');
+    } else if (live.status === 'speaking') {
+      pushHudLog('ASTRA', 'Réponse vocale en cours', 'info');
+    } else if (live.status === 'error') {
+      pushHudLog('ERR', 'Interruption du canal vocal', 'error');
+    }
+  }, [live.status, pushHudLog]);
 
   useEffect(() => {
     if (!live.isActive || live.status === 'connecting') return;
@@ -728,6 +1182,9 @@ export default function App() {
     workspace.inventory,
     stockSummary,
     pendingValidation,
+    memoryNotes,
+    userProfile,
+    adaIdentity,
     live.isActive,
     live.status,
     buildContextSummary,
@@ -802,7 +1259,7 @@ export default function App() {
             {
               version: 1,
               createdAt: now,
-              note: 'Plan initial généré par Ada',
+              note: 'Plan initial généré par Astra',
               source: 'ia',
               summary: plan.summary || '',
               assumptions: Array.isArray(plan.assumptions) ? plan.assumptions : [],
@@ -821,20 +1278,22 @@ export default function App() {
         setClarifyReason('');
         setAiStage('idle');
         saveProjectDraft(null);
+        pushHudLog('PLAN', `Projet « ${created.title} » initialisé (v1)`, 'ok');
         showToast(`Projet « ${created.title} » initialisé.`);
         return created;
       } catch (err) {
-        setAiError(
+        const msg =
           err instanceof ClientApiError
             ? err.message
-            : 'Impossible de créer le plan. Votre saisie est conservée.',
-        );
+            : 'Impossible de créer le plan. Votre saisie est conservée.';
+        pushHudLog('ERR', msg, 'error');
+        setAiError(msg);
         setLastFailedAction('plan');
         setAiStage(qa.length > 0 ? 'clarifying' : 'idle');
         return null;
       }
     },
-    [showToast],
+    [pushHudLog, showToast],
   );
 
   useEffect(() => {
@@ -855,6 +1314,7 @@ export default function App() {
     setAiError(null);
     setLastFailedAction(null);
     setAiStage('generating');
+    pushHudLog('BRIEF', 'Analyse du besoin en cours…', 'active');
     saveProjectDraft({
       idea,
       clarifications: [],
@@ -873,6 +1333,7 @@ export default function App() {
         setClarifyReason(result.reason);
         setQuestions(qs);
         setAiStage('clarifying');
+        pushHudLog('BRIEF', `${qs.length} précision(s) requise(s)`, 'warn');
         saveProjectDraft({
           idea,
           clarifications: qs,
@@ -880,14 +1341,16 @@ export default function App() {
           updatedAt: new Date().toISOString(),
         });
       } else {
+        pushHudLog('PLAN', 'Génération du plan et des pièces…', 'active');
         await generateNewProject(idea, []);
       }
     } catch (err) {
-      setAiError(
+      const msg =
         err instanceof ClientApiError
           ? err.message
-          : 'Connexion instable. Votre idée est conservée.',
-      );
+          : 'Connexion instable. Votre idée est conservée.';
+      pushHudLog('ERR', msg, 'error');
+      setAiError(msg);
       setLastFailedAction('clarify');
       setAiStage('idle');
     }
@@ -1185,9 +1648,16 @@ export default function App() {
           tone: 'info',
           onUndo: () => setWorkspace(snapshot),
         });
+        return;
+      }
+
+      if (payload.kind === 'save_memory') {
+        handleAddMemoryNote(payload.category, payload.text);
+        appendConversationMessage('ada', `Mémoire durable enregistrée (${payload.category}) : ${payload.text}`);
+        showToast('Élément ajouté à la mémoire durable d’Astra.');
       }
     },
-    [appendConversationMessage, showToast],
+    [appendConversationMessage, handleAddMemoryNote, showToast],
   );
 
   useEffect(() => {
@@ -1270,6 +1740,12 @@ export default function App() {
     return activeProject.assumptions.slice(0, 3);
   }, [activeProject]);
 
+  const contextPreviewText = useMemo(() => {
+    if (overlay !== 'parametres') return '';
+    return buildContextSummary();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [overlay, activeProject, workspace, memoryNotes, conversation, userProfile, stockSummary, buildContextSummary]);
+
   return (
     <div className="relative h-dvh w-screen overflow-hidden bg-[#03090E] text-[#ECFEFF]">
       {/* Fond nid d'abeilles hexagonal lumineux */}
@@ -1281,20 +1757,34 @@ export default function App() {
           data-hud-core="sphere"
           className="relative h-[min(60dvh,420px)] w-[min(92vw,420px)] lg:h-[min(90vh,860px)] lg:w-[min(90vw,920px)]"
         >
-          <HolographicSphere state={hologramState} energyRef={live.energyRef} />
+          <HolographicSphere
+            state={hologramState}
+            emotion={astraEmotion}
+            energyRef={live.energyRef}
+            faceImageUrl={activeFaceUrl}
+            faceCrop={getActiveAdaFaceReference(adaIdentity).crop ?? null}
+            showFaceInCore={adaIdentity.showFaceInCore}
+            faceOpacity={adaIdentity.blendOpacity}
+            paused={overlay !== 'none'}
+            assimilatedPalette={
+              adaIdentity.assimilateColors
+                ? getActiveAdaFaceReference(adaIdentity).palette
+                : null
+            }
+          />
           {overlay === 'none' ? (
             <button
               type="button"
               onClick={handleToggleLiveVoice}
               aria-label={
                 live.isActive
-                  ? 'Arrêter la discussion vocale avec Ada'
-                  : 'Commencer à discuter avec Ada'
+                  ? 'Arrêter la discussion vocale avec Astra'
+                  : 'Commencer à discuter avec Astra'
               }
               title={
                 live.isActive
                   ? 'Cliquer pour terminer la discussion vocale'
-                  : 'Cliquer pour parler à Ada'
+                  : 'Cliquer pour parler à Astra'
               }
               className="pointer-events-auto absolute left-1/2 top-[49%] h-44 w-44 -translate-x-1/2 -translate-y-1/2 cursor-pointer rounded-full bg-transparent focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5EEAD4]/70 lg:h-52 lg:w-52"
             />
@@ -1308,30 +1798,49 @@ export default function App() {
         refreshKey={`${activeProject?.id ?? 'none'}-${activeProject?.phases.length ?? 0}-${activeProject?.currentVersion ?? 0}-${ideasPreview.length}`}
       />
 
-      {/* Indicateur discret en haut à gauche sur grand écran (sur mobile, l'état est affiché dans la capsule du bas) */}
-      {(live.isActive || aiStage === 'generating') ? (
-        <div className="fixed left-5 top-4 z-40 hidden text-xs font-medium tracking-wide text-[#CCFBF1]/90 lg:block">
-          {aiStage === 'generating' || live.status === 'thinking'
-            ? 'Analyse en cours…'
-            : live.status === 'connecting'
-              ? 'Connexion vocale…'
-              : live.muted
-                ? live.videoEnabled
-                  ? 'Micro coupé · Vision active'
-                  : 'Micro coupé'
-                : live.status === 'speaking'
-                  ? live.videoEnabled
-                    ? 'Ada parle · Vision active'
-                    : 'Ada parle…'
-                  : live.videoEnabled
-                    ? 'À l’écoute · Vision active'
-                    : 'Voix détectée…'}
-        </div>
+      {/* Terminal visuel universel ADA.SYS (remplace l'ancien indicateur texte haut-gauche) */}
+      {overlay === 'none' && authState === 'authenticated' ? (
+        <HudTerminal
+          entries={hudLogs}
+          busy={aiStage === 'generating' || live.status === 'thinking' || live.status === 'connecting'}
+          statusLabel={
+            live.reconnectingAttempt > 0
+              ? `RECONNEXION ${live.reconnectingAttempt}/2`
+              : aiStage === 'generating' || live.status === 'thinking'
+                ? 'ANALYSE'
+                : live.status === 'connecting'
+                  ? 'LIAISON'
+                  : live.muted
+                    ? live.videoEnabled
+                      ? 'MUET · VISION'
+                      : 'MICRO COUPÉ'
+                    : live.status === 'speaking'
+                      ? live.videoEnabled
+                        ? 'PAROLE · VISION'
+                        : 'PAROLE'
+                      : live.isActive
+                        ? live.videoEnabled
+                          ? 'ÉCOUTE · VISION'
+                          : 'ÉCOUTE'
+                        : 'VEILLE'
+          }
+          mobileTopOffsetClass={
+            activeProject
+              ? 'top-[calc(6.3rem+env(safe-area-inset-top))] sm:top-[6.6rem] lg:top-4'
+              : 'top-[calc(3.85rem+env(safe-area-inset-top))] sm:top-[4.4rem] lg:top-4'
+          }
+          style={getNodeStyle('terminal')}
+          isDragging={draggingNodeId === 'terminal'}
+          hasCustomPosition={Boolean(hudOffsets.terminal)}
+          onHeaderPointerDown={(e) => startHudDrag('terminal', e)}
+          onHeaderDoubleClick={() => resetSingleHudNode('terminal')}
+          onClear={() => setHudLogs([])}
+        />
       ) : null}
 
       {/* Titre projet orbital centré + timeline 5 nœuds (sans barre de navigation web) */}
-      <div className="fixed inset-x-0 top-0 z-30 flex flex-col items-center px-14 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-20 sm:pt-4">
-        <div className="flex w-full max-w-[680px] flex-nowrap items-center justify-center gap-2 sm:gap-2.5">
+      <div className="fixed inset-x-0 top-0 z-30 flex flex-col items-center px-13 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-20 sm:pt-4">
+        <div className="flex w-full max-w-[680px] flex-nowrap items-center justify-center gap-1.5 sm:gap-2.5">
           <div className="relative min-w-0">
             <button
               type="button"
@@ -1339,7 +1848,7 @@ export default function App() {
               className="inline-flex max-w-full items-center gap-1 text-sm tracking-tight sm:gap-1.5 sm:text-2xl"
             >
               <span className="hidden font-normal text-[#CCFBF1]/70 sm:inline">Projets /</span>
-              <span className="max-w-[40vw] truncate font-display font-bold text-[#F0FDFA] sm:max-w-[380px]">
+              <span className="max-w-[34vw] truncate font-display font-bold text-[#F0FDFA] sm:max-w-[380px]">
                 {activeProject ? activeProject.title : 'Nouveau projet'}
               </span>
               <ChevronDown className="h-4 w-4 shrink-0 text-[#99F6E4]/80" aria-hidden="true" />
@@ -1412,10 +1921,10 @@ export default function App() {
           <button
             type="button"
             onClick={() => setOverlay(overlay === 'inventaire' ? 'none' : 'inventaire')}
-            className={`whitespace-nowrap rounded-lg border px-3.5 py-1.5 text-xs font-semibold tracking-wide backdrop-blur-md transition-all duration-200 ${
+            className={`whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold tracking-wide transition-colors sm:px-3.5 sm:text-xs lg:backdrop-blur-md ${
               overlay === 'inventaire'
-                ? 'border-[#5EEAD4] bg-[#0D9488]/70 text-white shadow-[0_0_20px_rgba(45,212,191,0.4)]'
-                : 'border-[#5EEAD4]/50 bg-[#05232F]/75 text-[#CCFBF1] shadow-[0_0_16px_rgba(14,165,233,0.18)] hover:border-[#5EEAD4] hover:bg-[#0B3D4D]/90'
+                ? 'border-[#5EEAD4] bg-[#0D9488]/80 text-white shadow-[0_0_20px_rgba(45,212,191,0.4)]'
+                : 'border-[#5EEAD4]/50 bg-[#05232F]/92 text-[#CCFBF1] hover:border-[#5EEAD4] hover:bg-[#0B3D4D] lg:bg-[#05232F]/75 lg:shadow-[0_0_16px_rgba(14,165,233,0.18)]'
             }`}
           >
             Inventaire
@@ -1424,14 +1933,20 @@ export default function App() {
 
         {/* Timeline orbitale connectée : toujours visible sur desktop, masquée sur mobile tant qu'aucun projet n'est ouvert */}
         <div
-          className={`no-scrollbar mt-2.5 max-w-[calc(100vw-1.5rem)] items-center overflow-x-auto rounded-full border border-[#5EEAD4]/15 bg-[#03131A]/55 px-2.5 py-1.5 backdrop-blur-md sm:mt-3 sm:px-3 ${
+          className={`no-scrollbar mt-2.5 max-w-[calc(100vw-1.5rem)] items-center overflow-x-auto rounded-full border border-[#5EEAD4]/15 bg-[#03131A]/90 px-2.5 py-1.5 lg:bg-[#03131A]/55 lg:backdrop-blur-md sm:mt-3 sm:px-3 ${
             activeProject ? 'flex' : 'hidden lg:flex'
           }`}
         >
           {TIMELINE_NODES.map((node, idx) => {
-            const isSelected = activeNode === node.id && overlay !== 'inventaire' && overlay !== 'parametres';
+            const isSelected =
+              activeNode === node.id &&
+              overlay !== 'inventaire' &&
+              overlay !== 'parametres';
             const selectedIdx = TIMELINE_NODES.findIndex((n) => n.id === activeNode);
-            const litBridge = idx < selectedIdx && overlay !== 'inventaire' && overlay !== 'parametres';
+            const litBridge =
+              idx < selectedIdx &&
+              overlay !== 'inventaire' &&
+              overlay !== 'parametres';
             return (
               <div key={node.id} className="flex shrink-0 items-center">
                 <button
@@ -1496,12 +2011,12 @@ export default function App() {
             setProjectMenuOpen((p) => !p);
           }
         }}
-        className="group fixed right-3 top-[max(0.7rem,env(safe-area-inset-top))] z-40 inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#2DD4BF]/50 bg-[#051F28]/78 text-[#CCFBF1] shadow-[0_0_24px_rgba(20,184,166,0.22)] backdrop-blur-xl transition-all duration-200 hover:border-[#5EEAD4] hover:bg-[#0B3946] hover:text-white sm:right-5 sm:top-5 sm:h-12 sm:w-12"
+        className="group fixed right-3 top-[max(0.7rem,env(safe-area-inset-top))] z-40 inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#2DD4BF]/50 bg-[#051F28]/92 text-[#CCFBF1] transition-colors duration-200 hover:border-[#5EEAD4] hover:bg-[#0B3946] hover:text-white sm:right-5 sm:top-5 sm:h-12 sm:w-12 lg:bg-[#051F28]/78 lg:shadow-[0_0_24px_rgba(20,184,166,0.22)] lg:backdrop-blur-xl"
         aria-label={overlay !== 'none' ? 'Revenir à l’aperçu' : 'Changer de projet'}
         title={overlay !== 'none' ? 'Fermer le panneau' : 'Projets'}
       >
         <span
-          className="ada-spin-slow pointer-events-none absolute -inset-1 rounded-full border border-dashed border-[#5EEAD4]/35 opacity-75 transition-opacity group-hover:opacity-100 sm:-inset-1.5"
+          className="pointer-events-none absolute -inset-1 rounded-full border border-dashed border-[#5EEAD4]/35 opacity-75 transition-opacity group-hover:opacity-100 sm:-inset-1.5 lg:ada-spin-slow"
           aria-hidden="true"
         />
         {overlay !== 'none' ? (
@@ -1516,14 +2031,14 @@ export default function App() {
         type="button"
         onClick={() => setOverlay(overlay === 'parametres' ? 'none' : 'parametres')}
         aria-label="Paramètres et sauvegarde locale"
-        className={`group fixed left-3 top-[max(0.7rem,env(safe-area-inset-top))] z-40 inline-flex h-10 w-10 items-center justify-center rounded-full border shadow-[0_0_24px_rgba(20,184,166,0.2)] backdrop-blur-xl transition-all duration-200 sm:left-5 sm:top-5 sm:h-12 sm:w-12 lg:bottom-5 lg:left-auto lg:right-5 lg:top-auto ${
+        className={`group fixed left-3 top-[max(0.7rem,env(safe-area-inset-top))] z-40 inline-flex h-10 w-10 items-center justify-center rounded-full border transition-colors duration-200 sm:left-5 sm:top-5 sm:h-12 sm:w-12 lg:bottom-5 lg:left-auto lg:right-5 lg:top-auto lg:shadow-[0_0_24px_rgba(20,184,166,0.2)] lg:backdrop-blur-xl ${
           overlay === 'parametres'
-            ? 'border-[#5EEAD4] bg-[#0D9488]/65 text-white shadow-[0_0_28px_rgba(45,212,191,0.45)]'
-            : 'border-[#2DD4BF]/50 bg-[#051F28]/78 text-[#99F6E4] hover:border-[#5EEAD4] hover:bg-[#0B3946] hover:text-white'
+            ? 'border-[#5EEAD4] bg-[#0D9488]/80 text-white shadow-[0_0_28px_rgba(45,212,191,0.45)]'
+            : 'border-[#2DD4BF]/50 bg-[#051F28]/92 text-[#99F6E4] hover:border-[#5EEAD4] hover:bg-[#0B3946] hover:text-white lg:bg-[#051F28]/78'
         }`}
       >
         <span
-          className="ada-spin-slow pointer-events-none absolute -inset-1 rounded-full border border-dashed border-[#5EEAD4]/35 opacity-75 transition-opacity group-hover:opacity-100 sm:-inset-1.5"
+          className="pointer-events-none absolute -inset-1 rounded-full border border-dashed border-[#5EEAD4]/35 opacity-75 transition-opacity group-hover:opacity-100 sm:-inset-1.5 lg:ada-spin-slow"
           aria-hidden="true"
         />
         <Settings className="h-4 w-4 transition-transform duration-300 group-hover:rotate-45 sm:h-5 sm:w-5" aria-hidden="true" />
@@ -1552,21 +2067,23 @@ export default function App() {
           }`}
         >
           <p className="text-xs font-medium tracking-[0.14em] uppercase text-[#99F6E4]/80">
-            {aiStage === 'generating' || live.status === 'thinking'
-              ? 'Analyse en cours'
-              : live.status === 'connecting'
-                ? 'Connexion vocale'
-                : pendingValidation
-                  ? 'Validation requise'
-                  : live.isActive
-                    ? live.muted
-                      ? 'Micro coupé'
-                      : live.status === 'speaking'
-                        ? 'Ada parle'
-                        : 'À l’écoute'
-                    : live.disconnectedByVoice
-                      ? 'En veille'
-                      : 'Prête'}
+            {live.reconnectingAttempt > 0
+              ? `Reconnexion (${live.reconnectingAttempt}/2)`
+              : aiStage === 'generating' || live.status === 'thinking'
+                ? 'Analyse en cours'
+                : live.status === 'connecting'
+                  ? 'Connexion vocale'
+                  : pendingValidation
+                    ? 'Validation requise'
+                    : live.isActive
+                      ? live.muted
+                        ? 'Micro coupé'
+                        : live.status === 'speaking'
+                          ? 'Astra parle'
+                          : 'À l’écoute'
+                      : live.disconnectedByVoice
+                        ? 'En veille'
+                        : getFrenchGreeting(userProfile)}
           </p>
           <p className="line-clamp-3 max-w-[300px] text-sm leading-relaxed text-[#ECFEFF]/90">
             {pendingValidation
@@ -1742,7 +2259,7 @@ export default function App() {
                 <p className="line-clamp-3 py-1 text-xs leading-relaxed text-[#E2E8F0]">
                   {activeProject
                     ? activeProject.summary || activeProject.description
-                    : 'Décrivez votre idée dans la barre ci-dessous : Ada pose des questions si besoin puis structure votre projet.'}
+                    : 'Décrivez votre idée dans la barre ci-dessous : Astra pose des questions si besoin puis structure votre projet.'}
                 </p>
               </HudPanel>
             </div>
@@ -1809,7 +2326,7 @@ export default function App() {
                   </div>
                 ) : (
                   <p className="py-1.5 text-xs leading-relaxed text-[#99F6E4]/85">
-                    Aucun plan actif. Parlez ou écrivez votre idée à Ada pour générer un plan structuré.
+                    Aucun plan actif. Parlez ou écrivez votre idée à Astra pour générer un plan structuré.
                   </p>
                 )}
               </HudPanel>
@@ -1867,7 +2384,7 @@ export default function App() {
               : 'top-[calc(4.3rem+env(safe-area-inset-top))] sm:top-20'
           }`}
         >
-          <div className="ada-overlay-in hud-panel relative max-h-full w-full max-w-5xl overflow-hidden bg-gradient-to-br from-[#06212C]/92 via-[#04141C]/92 to-[#031018]/94 shadow-[0_20px_70px_rgba(0,0,0,0.65),0_0_50px_rgba(20,184,166,0.22)] backdrop-blur-2xl">
+          <div className="ada-overlay-in hud-panel relative max-h-full w-full max-w-5xl overflow-hidden bg-gradient-to-br from-[#06212C]/96 via-[#04141C]/96 to-[#031018]/97 shadow-[0_20px_70px_rgba(0,0,0,0.65),0_0_50px_rgba(20,184,166,0.22)] lg:backdrop-blur-2xl">
             <svg
               className="pointer-events-none absolute inset-0 h-full w-full"
               viewBox="0 0 100 100"
@@ -2000,16 +2517,37 @@ export default function App() {
                     );
                   }}
                   onRefreshCameras={live.refreshVideoDevices}
+                  audioDevices={live.audioDevices}
+                  selectedMicId={live.selectedMicId}
+                  activeMicLabel={live.activeMicLabel}
+                  audioSettings={live.audioSettings}
+                  onSelectMic={(deviceId) => {
+                    void live.selectMic(deviceId);
+                    const found = live.audioDevices.find((d) => d.deviceId === deviceId);
+                    showToast(
+                      deviceId && found
+                        ? `Micro mémorisé : ${found.label}`
+                        : 'Micro défini sur automatique.',
+                    );
+                  }}
+                  onRefreshMics={live.refreshAudioDevices}
+                  onUpdateAudioSettings={(patch) => {
+                    live.updateAudioSettings(patch);
+                    showToast('Réglages audio mis à jour.', { tone: 'info' });
+                  }}
+                  quota={quota}
+                  authEnvManaged={authEnvManaged}
+                  onLockSession={() => void handleLockSession()}
                   hasCustomLayout={hasCustomLayout}
                   onResetLayout={resetAllHudNodes}
-                  conversationCount={conversation.length}
+                  conversation={conversation}
                   onClearConversation={() => {
                     const snapshot = conversationRef.current;
                     clearConversationHistory();
                     conversationRef.current = [];
                     setConversation([]);
                     lastSentContextRef.current = '';
-                    showToast('Mémoire de conversation effacée.', {
+                    showToast('Historique de conversation effacé.', {
                       tone: 'info',
                       onUndo: () => {
                         conversationRef.current = snapshot;
@@ -2019,20 +2557,107 @@ export default function App() {
                       },
                     });
                   }}
-                  onImport={(data) => {
-                    setWorkspace(data);
-                    setActiveProjectId(data.projects[0]?.id ?? null);
-                    showToast('Sauvegarde JSON importée.');
+                  memoryNotes={memoryNotes}
+                  onAddMemoryNote={(category, text) => {
+                    handleAddMemoryNote(category, text);
+                    showToast('Note ajoutée à la mémoire durable.');
+                  }}
+                  onUpdateMemoryNote={handleUpdateMemoryNote}
+                  onDeleteMemoryNote={(id) => {
+                    const snapshot = memoryNotesRef.current;
+                    handleDeleteMemoryNote(id);
+                    showToast('Note retirée de la mémoire durable.', {
+                      tone: 'info',
+                      onUndo: () => {
+                        memoryNotesRef.current = snapshot;
+                        setMemoryNotes(snapshot);
+                        saveMemoryNotes(snapshot);
+                      },
+                    });
+                  }}
+                  contextPreview={contextPreviewText}
+                  userProfile={userProfile}
+                  onUpdateUserProfile={(patch) => {
+                    handleUpdateUserProfile(patch);
+                    pushHudLog('PROFIL', 'Préférences de civilité mises à jour', 'ok');
+                  }}
+                  adaIdentity={adaIdentity}
+                  activeFaceUrl={activeFaceUrl}
+                  onUpdateAdaIdentity={(patch) => {
+                    handleUpdateAdaIdentity(patch);
+                    if (patch.activeFaceId) {
+                      lastSentContextRef.current = '';
+                      pushHudLog('NEURAL', 'Changement de visage actif dans le noyau', 'ok');
+                    }
+                  }}
+                  onAssimilateAdaFace={handleAssimilateAdaFace}
+                  onDeleteAdaFace={handleDeleteAdaFace}
+                  onExportZip={async () => {
+                    pushHudLog('BACKUP', 'Création de l’archive ZIP…', 'active');
+                    const { blob, filename, manifest } = await buildBackupZipBlob({
+                      workspace: workspaceRef.current,
+                      conversation: conversationRef.current,
+                      memory: memoryNotesRef.current,
+                    });
+                    triggerBlobDownload(blob, filename);
+                    pushHudLog('BACKUP', `${filename} (${manifest.counts.photos} photos)`, 'ok');
+                    showToast('Sauvegarde ZIP générée.');
+                    return `Archive ${filename} téléchargée : ${manifest.counts.projects} projet(s), ${manifest.counts.inventory} article(s), ${manifest.counts.photos} photo(s), ${manifest.counts.conversation} échange(s), ${manifest.counts.memory} note(s) mémoire.`;
+                  }}
+                  onImportBackupFile={async (file) => {
+                    pushHudLog('BACKUP', `Vérification de ${file.name}…`, 'active');
+                    const result = await restoreBackupFile(file);
+                    setWorkspace(result.workspace);
+                    setActiveProjectId(result.workspace.projects[0]?.id ?? null);
+                    if (result.format === 'zip') {
+                      conversationRef.current = result.conversation;
+                      setConversation(result.conversation);
+                      memoryNotesRef.current = result.memory;
+                      setMemoryNotes(result.memory);
+                      if (result.preferences?.hudOffsets) {
+                        hudOffsetsRef.current = result.preferences.hudOffsets;
+                        setHudOffsets(result.preferences.hudOffsets);
+                        window.dispatchEvent(new Event('ada-hud-moved'));
+                      }
+                      if (result.preferences?.userProfile) {
+                        userProfileRef.current = result.preferences.userProfile;
+                        setUserProfile(result.preferences.userProfile);
+                      }
+                    }
+                    lastSentContextRef.current = '';
+                    const missingNote =
+                      result.missingPhotoIds.length > 0
+                        ? ` Attention : ${result.missingPhotoIds.length} référence(s) photo manquante(s).`
+                        : '';
+                    const integrityNote =
+                      result.failedChecksums.length > 0
+                        ? ` (${result.failedChecksums.length} empreinte(s) non concordante(s)).`
+                        : result.verifiedChecksums > 0
+                          ? ` Intégrité vérifiée (${result.verifiedChecksums} fichiers).`
+                          : '';
+                    const report =
+                      result.format === 'zip'
+                        ? `Restauration ZIP terminée : ${result.workspace.projects.length} projet(s), ${result.workspace.inventory.length} article(s), ${result.restoredPhotosCount} photo(s), ${result.conversation.length} échange(s), ${result.memory.length} note(s) mémoire.${integrityNote}${missingNote}`
+                        : `Ancien export JSON restauré : ${result.workspace.projects.length} projet(s), ${result.workspace.inventory.length} article(s).${missingNote}`;
+                    pushHudLog('BACKUP', 'Restauration intégrale vérifiée', 'ok');
+                    showToast('Sauvegarde restaurée.', {
+                      tone: result.missingPhotoIds.length > 0 ? 'info' : 'success',
+                    });
+                    return report;
                   }}
                   onReset={async () => {
                     clearWorkspaceStorage();
+                    clearMemoryNotes();
                     await clearAllPhotos();
                     conversationRef.current = [];
                     setConversation([]);
+                    memoryNotesRef.current = [];
+                    setMemoryNotes([]);
                     setWorkspace(createEmptyWorkspace());
                     setActiveProjectId(null);
                     setOverlay('none');
                     lastSentContextRef.current = '';
+                    pushHudLog('SYS', 'Espace local réinitialisé', 'warn');
                     showToast('Données locales effacées.', { tone: 'info' });
                   }}
                 />
@@ -2145,7 +2770,7 @@ export default function App() {
             e.preventDefault();
             void handleSendCommand();
           }}
-          className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-40 flex w-[calc(100vw-1.25rem)] max-w-[600px] -translate-x-1/2 items-center gap-2 rounded-full border border-[#38BDF8]/40 bg-[#0A2533]/88 px-2 py-1.5 shadow-[0_0_24px_rgba(14,165,233,0.2)] backdrop-blur-xl focus-within:border-[#5EEAD4]"
+          className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-40 flex w-[calc(100vw-1.25rem)] max-w-[600px] -translate-x-1/2 items-center gap-2 rounded-full border border-[#38BDF8]/45 bg-[#0A2533]/96 px-2 py-1.5 shadow-[0_0_24px_rgba(14,165,233,0.2)] lg:bg-[#0A2533]/88 lg:backdrop-blur-xl focus-within:border-[#5EEAD4]"
         >
           <button
             type="button"
@@ -2165,7 +2790,7 @@ export default function App() {
             disabled={aiStage === 'generating'}
             placeholder={
               live.isActive
-                ? 'Écrivez un message à Ada…'
+                ? 'Écrivez un message à Astra…'
                 : 'Décrivez une idée ou une modification…'
             }
             className="h-10 min-w-0 flex-1 bg-transparent px-1 text-left text-base text-[#ECFEFF] placeholder:text-[#BAE6FD]/70 focus:outline-none sm:h-9 sm:text-[13px]"
@@ -2177,7 +2802,7 @@ export default function App() {
               aiStage === 'generating' ||
               (live.isActive ? command.trim().length < 1 : command.trim().length < 4)
             }
-            aria-label="Envoyer à Ada"
+            aria-label="Envoyer à Astra"
             className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#2DD4BF]/85 text-[#031015] transition-colors hover:bg-[#5EEAD4] disabled:bg-white/10 disabled:text-[#94A3B8] sm:h-9 sm:w-9"
           >
             {aiStage === 'generating' ? (
@@ -2189,12 +2814,12 @@ export default function App() {
         </form>
       ) : (
         <div
-          className={`fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-40 flex w-[calc(100vw-1.25rem)] max-w-[640px] -translate-x-1/2 items-center gap-1 rounded-full border px-2 py-1.5 backdrop-blur-2xl transition-all duration-200 sm:gap-2 sm:px-2.5 sm:py-2 ${
+          className={`fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-40 flex w-[calc(100vw-1.25rem)] max-w-[640px] -translate-x-1/2 items-center gap-1 rounded-full border px-2 py-1.5 transition-colors duration-200 sm:gap-2 sm:px-2.5 sm:py-2 lg:backdrop-blur-2xl ${
             live.status === 'speaking'
-              ? 'border-[#5EEAD4]/80 bg-gradient-to-r from-[#062430]/92 via-[#0A3240]/94 to-[#062430]/92 shadow-[0_8px_36px_rgba(0,0,0,0.45),0_0_34px_rgba(45,212,191,0.34),inset_0_1px_0_rgba(204,251,241,0.24)]'
+              ? 'border-[#5EEAD4]/80 bg-gradient-to-r from-[#062430]/96 via-[#0A3240]/96 to-[#062430]/96 shadow-[0_8px_36px_rgba(0,0,0,0.45),0_0_34px_rgba(45,212,191,0.34),inset_0_1px_0_rgba(204,251,241,0.24)]'
               : live.isActive
-                ? 'border-[#38BDF8]/65 bg-gradient-to-r from-[#051C28]/92 via-[#092A3A]/92 to-[#051C28]/92 shadow-[0_8px_34px_rgba(0,0,0,0.45),0_0_28px_rgba(56,189,248,0.26),inset_0_1px_0_rgba(186,230,253,0.18)]'
-                : 'border-[#5EEAD4]/38 bg-gradient-to-r from-[#041720]/90 via-[#072430]/92 to-[#041720]/90 shadow-[0_8px_32px_rgba(0,0,0,0.45),0_0_24px_rgba(20,184,166,0.18),inset_0_1px_0_rgba(153,246,228,0.14)]'
+                ? 'border-[#38BDF8]/65 bg-gradient-to-r from-[#051C28]/96 via-[#092A3A]/96 to-[#051C28]/96 shadow-[0_8px_34px_rgba(0,0,0,0.45),0_0_28px_rgba(56,189,248,0.26),inset_0_1px_0_rgba(186,230,253,0.18)]'
+                : 'border-[#5EEAD4]/38 bg-gradient-to-r from-[#041720]/96 via-[#072430]/96 to-[#041720]/96 shadow-[0_8px_32px_rgba(0,0,0,0.45),0_0_24px_rgba(20,184,166,0.18),inset_0_1px_0_rgba(153,246,228,0.14)]'
           }`}
         >
           <button
@@ -2203,7 +2828,7 @@ export default function App() {
             title={
               live.videoEnabled
                 ? 'Couper la caméra en direct'
-                : 'Activer la caméra pour qu’Ada vous voie'
+                : 'Activer la caméra pour qu’Astra vous voie'
             }
             aria-label={
               live.videoEnabled
@@ -2262,21 +2887,23 @@ export default function App() {
             }}
             className="min-w-0 flex-1 truncate px-1 text-center text-xs leading-snug text-[#ECFEFF]/95 sm:px-1.5 sm:text-[13px]"
           >
-            {live.status === 'connecting'
-              ? 'Connexion avec Ada…'
-              : live.status === 'thinking' || aiStage === 'generating'
-                ? 'Je prépare cela…'
-                : pendingValidation
-                  ? 'Dites oui ou validez à l’écran.'
-                  : live.outputTranscript.trim()
-                    ? live.outputTranscript.trim().slice(-115)
-                    : live.isActive
-                      ? live.muted
-                        ? 'Micro coupé.'
-                        : 'Je vous écoute…'
-                      : live.disconnectedByVoice
-                        ? 'Déconnectée — touchez pour reprendre.'
-                        : 'Touchez pour réactiver Ada.'}
+            {live.reconnectingAttempt > 0
+              ? `Reconnexion en cours (${live.reconnectingAttempt}/2)…`
+              : live.status === 'connecting'
+                ? 'Connexion avec Astra…'
+                : live.status === 'thinking' || aiStage === 'generating'
+                  ? 'Je prépare cela…'
+                  : pendingValidation
+                    ? 'Dites oui ou validez à l’écran.'
+                    : live.outputTranscript.trim()
+                      ? live.outputTranscript.trim().slice(-115)
+                      : live.isActive
+                        ? live.muted
+                          ? 'Micro coupé.'
+                          : 'Je vous écoute…'
+                        : live.disconnectedByVoice
+                          ? 'Déconnectée — touchez pour reprendre.'
+                          : 'Touchez pour réactiver Astra.'}
           </button>
 
           <button
@@ -2322,8 +2949,8 @@ export default function App() {
             <button
               type="button"
               onClick={handleToggleLiveVoice}
-              title="Discuter avec Ada"
-              aria-label="Discuter avec Ada"
+              title="Discuter avec Astra"
+              aria-label="Discuter avec Astra"
               className="relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#5EEAD4] to-[#0D9488] text-[#031015] shadow-[0_0_18px_rgba(45,212,191,0.65)] transition-transform duration-200 hover:scale-105 hover:from-[#99F6E4] hover:to-[#14B8A6] sm:h-9 sm:w-9"
             >
               <span
@@ -2366,6 +2993,44 @@ export default function App() {
             setPendingValidation(null);
             appendConversationMessage('ada', `Action annulée par l’utilisateur (${cancelledKind}).`);
             showToast('Action annulée.', { tone: 'info' });
+          }}
+        />
+      ) : null}
+
+      {authState === 'checking' ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#03090E]/94 p-6 backdrop-blur-xl">
+          <div className="hud-panel max-w-sm rounded-2xl border border-[#2DD4BF]/35 bg-[#04161F]/95 px-6 py-5 text-center shadow-[0_20px_60px_rgba(0,0,0,0.65)]">
+            {authCheckError ? (
+              <div className="space-y-3">
+                <p className="text-sm font-medium text-[#FECACA]">{authCheckError}</p>
+                <button
+                  type="button"
+                  onClick={() => void checkAuthStatus()}
+                  className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-[#5EEAD4] bg-[#0D9488]/80 px-4 text-xs font-semibold text-[#F0FDFA] hover:bg-[#14B8A6]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Réessayer
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center justify-center gap-2.5 text-sm text-[#CCFBF1]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#5EEAD4]" aria-hidden="true" />
+                <span>Initialisation sécurisée…</span>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : null}
+
+      {authState === 'setup' || authState === 'login' ? (
+        <AuthGate
+          mode={authState}
+          envManaged={authEnvManaged}
+          onAuthenticated={(nextQuota, envManagedFlag) => {
+            if (nextQuota) setQuota(nextQuota);
+            if (typeof envManagedFlag === 'boolean') setAuthEnvManaged(envManagedFlag);
+            pushHudLog('AUTH', `${getFrenchGreeting(userProfileRef.current)} — session ouverte`, 'ok');
+            setAuthState('authenticated');
           }}
         />
       ) : null}

@@ -1,5 +1,35 @@
 import type { ApiErrorPayload } from '../types/ada';
 
+export interface QuotaStatus {
+  date: string;
+  dailyUsed: number;
+  dailyLimit: number;
+  remaining: number;
+  liveSessionsToday: number;
+  errorsToday: number;
+  warning: boolean;
+}
+
+export interface AuthStatusResponse {
+  needsSetup: boolean;
+  envManaged: boolean;
+  authenticated: boolean;
+  quota?: QuotaStatus;
+}
+
+export interface AuthSessionResponse {
+  token: string;
+  expiresAt: string;
+  envManaged: boolean;
+  quota?: QuotaStatus;
+}
+
+export interface LiveTokenResponse {
+  token: string;
+  expiresInMs: number;
+  quota?: QuotaStatus;
+}
+
 export interface ClarifyApiResponse {
   needsClarification: boolean;
   reason: string;
@@ -58,25 +88,53 @@ export class ClientApiError extends Error {
   }
 }
 
-async function postJson<T>(
+// Jeton de session conservé uniquement en mémoire JS (jamais en localStorage/sessionStorage).
+let sessionBearerToken = '';
+let onUnauthorizedHandler: (() => void) | null = null;
+
+export function setAuthToken(token: string): void {
+  sessionBearerToken = token.trim();
+}
+
+export function clearAuthToken(): void {
+  sessionBearerToken = '';
+}
+
+export function hasAuthToken(): boolean {
+  return Boolean(sessionBearerToken);
+}
+
+export function setOnUnauthorizedHandler(handler: (() => void) | null): void {
+  onUnauthorizedHandler = handler;
+}
+
+function buildAuthHeaders(includeJson = true): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (includeJson) headers['Content-Type'] = 'application/json';
+  if (sessionBearerToken) {
+    headers.Authorization = `Bearer ${sessionBearerToken}`;
+  }
+  return headers;
+}
+
+async function requestJson<T>(
   url: string,
-  body: unknown,
-  signal?: AbortSignal,
+  options: { method?: 'GET' | 'POST'; body?: unknown; signal?: AbortSignal; notifyUnauthorized?: boolean },
 ): Promise<T> {
   let response: Response;
   try {
     response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal,
+      method: options.method ?? 'POST',
+      headers: buildAuthHeaders(options.method !== 'GET'),
+      body: options.method === 'GET' ? undefined : JSON.stringify(options.body ?? {}),
+      signal: options.signal,
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw new ClientApiError('Requête annulée.', 'NETWORK_ERROR', true);
     }
     throw new ClientApiError(
-      'Impossible de joindre le serveur local. Vérifiez votre connexion puis réessayez ; vos saisies sont conservées.',
+      'Impossible de joindre le serveur. S’il est hébergé sur l’offre gratuite Render, il peut prendre jusqu’à 45 s à se réveiller ; vos données locales restent intactes.',
       'NETWORK_ERROR',
       true,
     );
@@ -91,9 +149,13 @@ async function postJson<T>(
 
   if (!response.ok) {
     const payload = (data ?? {}) as Partial<ApiErrorPayload>;
+    if (response.status === 401 && options.notifyUnauthorized !== false) {
+      sessionBearerToken = '';
+      onUnauthorizedHandler?.();
+    }
     throw new ClientApiError(
-      payload.error || 'Une erreur est survenue lors de la communication avec Ada.',
-      payload.code || 'UNKNOWN',
+      payload.error || 'Une erreur est survenue lors de la communication avec Astra.',
+      payload.code || (response.status === 401 ? 'UNAUTHORIZED' : response.status === 429 ? 'RATE_LIMITED' : 'UNKNOWN'),
       Boolean(payload.retryable),
     );
   }
@@ -101,11 +163,60 @@ async function postJson<T>(
   return data as T;
 }
 
+export function apiGetAuthStatus(signal?: AbortSignal): Promise<AuthStatusResponse> {
+  return requestJson<AuthStatusResponse>('/api/auth/status', {
+    method: 'GET',
+    signal,
+    notifyUnauthorized: false,
+  });
+}
+
+export async function apiSetupPasscode(passcode: string): Promise<AuthSessionResponse> {
+  const res = await requestJson<AuthSessionResponse>('/api/auth/setup', {
+    body: { passcode },
+    notifyUnauthorized: false,
+  });
+  setAuthToken(res.token);
+  return res;
+}
+
+export async function apiLoginPasscode(passcode: string): Promise<AuthSessionResponse> {
+  const res = await requestJson<AuthSessionResponse>('/api/auth/login', {
+    body: { passcode },
+    notifyUnauthorized: false,
+  });
+  setAuthToken(res.token);
+  return res;
+}
+
+export async function apiLogout(): Promise<void> {
+  try {
+    await requestJson<{ ok: boolean }>('/api/auth/logout', {
+      body: {},
+      notifyUnauthorized: false,
+    });
+  } catch {
+    // Nettoyage local même si le serveur ne répond plus
+  } finally {
+    clearAuthToken();
+  }
+}
+
+export function apiRequestLiveToken(signal?: AbortSignal): Promise<LiveTokenResponse> {
+  return requestJson<LiveTokenResponse>('/api/live/token', {
+    body: {},
+    signal,
+  });
+}
+
 export function apiClarifyProject(
   idea: string,
   signal?: AbortSignal,
 ): Promise<ClarifyApiResponse> {
-  return postJson<ClarifyApiResponse>('/api/project/clarify', { idea }, signal);
+  return requestJson<ClarifyApiResponse>('/api/project/clarify', {
+    body: { idea },
+    signal,
+  });
 }
 
 export function apiGenerateProjectPlan(
@@ -113,11 +224,10 @@ export function apiGenerateProjectPlan(
   clarifications: Array<{ question: string; answer: string }>,
   signal?: AbortSignal,
 ): Promise<GeneratedPlanApiResponse> {
-  return postJson<GeneratedPlanApiResponse>(
-    '/api/project/plan',
-    { idea, clarifications },
+  return requestJson<GeneratedPlanApiResponse>('/api/project/plan', {
+    body: { idea, clarifications },
     signal,
-  );
+  });
 }
 
 export function apiReviseProjectPlan(
@@ -142,11 +252,10 @@ export function apiReviseProjectPlan(
   instruction: string,
   signal?: AbortSignal,
 ): Promise<RevisedPlanApiResponse> {
-  return postJson<RevisedPlanApiResponse>(
-    '/api/project/revise',
-    { project, instruction },
+  return requestJson<RevisedPlanApiResponse>('/api/project/revise', {
+    body: { project, instruction },
     signal,
-  );
+  });
 }
 
 export function apiScanInventory(
@@ -155,9 +264,28 @@ export function apiScanInventory(
   userHint?: string,
   signal?: AbortSignal,
 ): Promise<ScanInventoryApiResponse> {
-  return postJson<ScanInventoryApiResponse>(
-    '/api/inventory/scan',
-    { imageBase64, mimeType, userHint },
+  return requestJson<ScanInventoryApiResponse>('/api/inventory/scan', {
+    body: { imageBase64, mimeType, userHint },
     signal,
-  );
+  });
 }
+
+export interface AssimilateAdaFaceApiResponse {
+  containsFace: boolean;
+  confidence: number;
+  label: string;
+  description: string;
+  traits: string[];
+}
+
+export function apiAssimilateAdaFace(
+  imageBase64: string,
+  mimeType: string,
+  signal?: AbortSignal,
+): Promise<AssimilateAdaFaceApiResponse> {
+  return requestJson<AssimilateAdaFaceApiResponse>('/api/ada/assimilate-face', {
+    body: { imageBase64, mimeType },
+    signal,
+  });
+}
+

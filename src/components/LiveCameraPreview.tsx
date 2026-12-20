@@ -63,7 +63,7 @@ export function LiveCameraPreview({
           playsInline
           autoPlay
           className={`h-full w-full object-cover ${mirror ? 'scale-x-[-1]' : ''}`}
-          aria-label="Aperçu caméra en direct vue par Ada"
+          aria-label="Aperçu caméra en direct vue par Astra"
         />
 
         {/* Indicateur discret en haut à gauche */}

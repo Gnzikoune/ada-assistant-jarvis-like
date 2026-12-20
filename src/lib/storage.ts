@@ -1,19 +1,29 @@
 import {
   AdaWorkspaceData,
+  AudioProcessingSettings,
+  CivilityStyle,
   ConversationMessage,
+  MemoryCategory,
+  MemoryNote,
   ProjectDraft,
   ProjectRecord,
   InventoryItem,
+  UserProfile,
 } from '../types/ada';
 
 const WORKSPACE_STORAGE_KEY = 'ada_atelier_workspace_v1';
 const DRAFT_STORAGE_KEY = 'ada_atelier_project_draft_v1';
 const CAMERA_DEVICE_KEY = 'ada_atelier_preferred_camera_v1';
+const MIC_DEVICE_KEY = 'ada_atelier_preferred_mic_v1';
+const AUDIO_SETTINGS_KEY = 'ada_atelier_audio_settings_v1';
 const CONVERSATION_STORAGE_KEY = 'ada_atelier_conversation_v1';
+const MEMORY_STORAGE_KEY = 'ada_atelier_memory_v1';
+const USER_PROFILE_KEY = 'ada_atelier_user_profile_v1';
 const MAX_CONVERSATION_MESSAGES = 60;
+const MAX_MEMORY_NOTES = 80;
 const HUD_POSITIONS_KEY = 'ada_atelier_hud_positions_v1';
 
-export type HudNodeId = 'fichiers' | 'idees' | 'brief' | 'plan' | 'etapes';
+export type HudNodeId = 'fichiers' | 'idees' | 'brief' | 'plan' | 'etapes' | 'terminal';
 export type HudNodeOffset = { x: number; y: number };
 export type HudNodeOffsets = Partial<Record<HudNodeId, HudNodeOffset>>;
 
@@ -22,7 +32,7 @@ export function loadHudOffsets(): HudNodeOffsets {
     const raw = localStorage.getItem(HUD_POSITIONS_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const validIds: HudNodeId[] = ['fichiers', 'idees', 'brief', 'plan', 'etapes'];
+    const validIds: HudNodeId[] = ['fichiers', 'idees', 'brief', 'plan', 'etapes', 'terminal'];
     const out: HudNodeOffsets = {};
     for (const id of validIds) {
       const val = parsed[id];
@@ -152,7 +162,7 @@ export function formatConversationMemoryForPrompt(
     } catch {
       timeLabel = '';
     }
-    const speaker = msg.role === 'user' ? 'Utilisateur' : 'Ada';
+    const speaker = msg.role === 'user' ? 'Utilisateur' : 'Astra';
     const line = timeLabel ? `- [${timeLabel}] ${speaker} : ${cleanText}` : `- ${speaker} : ${cleanText}`;
     if (totalChars + line.length > maxChars && lines.length > 0) break;
     lines.unshift(line);
@@ -163,9 +173,252 @@ export function formatConversationMemoryForPrompt(
   const omitted = messages.length - lines.length;
   const header =
     omitted > 0
-      ? `Mémoire de conversation (${omitted} échange(s) plus ancien(s) résumé(s) hors fenêtre) — derniers échanges :`
-      : 'Mémoire de conversation (échanges précédents à garder en contexte) :';
+      ? `Échanges récents transmis (seuls les ${lines.length} derniers messages sont inclus ; ${omitted} échange(s) plus ancien(s) conservé(s) localement mais non transmis) :`
+      : 'Échanges récents transmis (historique local) :';
   return `${header}\n${lines.join('\n')}`;
+}
+
+export const MEMORY_CATEGORY_LABELS: Record<MemoryCategory, string> = {
+  decision: 'Décision',
+  preference: 'Préférence',
+  contrainte: 'Contrainte',
+  priorite: 'Priorité',
+  rappel: 'À ne pas oublier',
+};
+
+const VALID_MEMORY_CATEGORIES: MemoryCategory[] = [
+  'decision',
+  'preference',
+  'contrainte',
+  'priorite',
+  'rappel',
+];
+
+export function loadMemoryNotes(): MemoryNote[] {
+  try {
+    const raw = localStorage.getItem(MEMORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (m): m is MemoryNote =>
+          typeof m === 'object' &&
+          m !== null &&
+          typeof (m as MemoryNote).id === 'string' &&
+          typeof (m as MemoryNote).text === 'string' &&
+          (m as MemoryNote).text.trim().length > 0 &&
+          VALID_MEMORY_CATEGORIES.includes((m as MemoryNote).category),
+      )
+      .map((m) => ({
+        ...m,
+        active: m.active !== false,
+      }))
+      .slice(0, MAX_MEMORY_NOTES);
+  } catch {
+    return [];
+  }
+}
+
+export function saveMemoryNotes(notes: MemoryNote[]): void {
+  try {
+    if (notes.length === 0) {
+      localStorage.removeItem(MEMORY_STORAGE_KEY);
+      return;
+    }
+    localStorage.setItem(MEMORY_STORAGE_KEY, JSON.stringify(notes.slice(0, MAX_MEMORY_NOTES)));
+  } catch {
+    // Stockage indisponible : ignorer silencieusement
+  }
+}
+
+export function clearMemoryNotes(): void {
+  try {
+    localStorage.removeItem(MEMORY_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export function formatStructuredMemoryForPrompt(notes: MemoryNote[]): string {
+  const active = notes.filter((n) => n.active && n.text.trim().length > 0);
+  if (active.length === 0) return '';
+  const lines = active.slice(0, 40).map((n) => {
+    const label = MEMORY_CATEGORY_LABELS[n.category] || 'Note';
+    return `- [${label}] ${n.text.replace(/\s+/g, ' ').trim().slice(0, 260)}`;
+  });
+  return `Mémoire structurée validée par l’utilisateur (${active.length} élément(s) actif(s)) :\n${lines.join('\n')}`;
+}
+
+export const CIVILITY_STYLE_LABELS: Record<
+  CivilityStyle,
+  { label: string; description: string }
+> = {
+  vouvoiement_majestueux: {
+    label: 'Majordome distingué (vous)',
+    description: 'Ton posé, élégant et réactif façon assistant personnel haut de gamme.',
+  },
+  vouvoiement_chaleureux: {
+    label: 'Chaleureux & poli (vous)',
+    description: 'Ton naturel, courtois et attentif avec des civilités variées.',
+  },
+  tutoiement_complice: {
+    label: 'Complice & proactif (tu)',
+    description: 'Ton proche et fluide tout en restant poli et professionnel.',
+  },
+};
+
+export const DEFAULT_USER_PROFILE: UserProfile = {
+  displayName: '',
+  salutation: 'Monsieur',
+  civilityStyle: 'vouvoiement_majestueux',
+};
+
+const VALID_CIVILITY_STYLES: CivilityStyle[] = [
+  'vouvoiement_majestueux',
+  'vouvoiement_chaleureux',
+  'tutoiement_complice',
+];
+
+export function loadUserProfile(): UserProfile {
+  try {
+    const raw = localStorage.getItem(USER_PROFILE_KEY);
+    if (!raw) return { ...DEFAULT_USER_PROFILE };
+    const parsed = JSON.parse(raw) as Partial<UserProfile>;
+    return {
+      displayName: typeof parsed.displayName === 'string' ? parsed.displayName.trim().slice(0, 60) : '',
+      salutation:
+        typeof parsed.salutation === 'string' ? parsed.salutation.trim().slice(0, 40) : 'Monsieur',
+      civilityStyle: VALID_CIVILITY_STYLES.includes(parsed.civilityStyle as CivilityStyle)
+        ? (parsed.civilityStyle as CivilityStyle)
+        : 'vouvoiement_majestueux',
+    };
+  } catch {
+    return { ...DEFAULT_USER_PROFILE };
+  }
+}
+
+export function saveUserProfile(profile: UserProfile): void {
+  try {
+    localStorage.setItem(
+      USER_PROFILE_KEY,
+      JSON.stringify({
+        displayName: profile.displayName.trim().slice(0, 60),
+        salutation: profile.salutation.trim().slice(0, 40),
+        civilityStyle: profile.civilityStyle,
+      }),
+    );
+  } catch {
+    // Stockage indisponible : ignorer silencieusement
+  }
+}
+
+export function getFrenchGreeting(profile: UserProfile, now = new Date()): string {
+  const hour = now.getHours();
+  const base =
+    hour >= 5 && hour < 12
+      ? 'Bonjour'
+      : hour >= 12 && hour < 18
+        ? 'Bon après-midi'
+        : 'Bonsoir';
+  const name = profile.displayName.trim();
+  const sal = profile.salutation.trim();
+  if (sal && sal.toLowerCase() !== 'aucune' && sal.toLowerCase() !== 'prénom seul') {
+    return name ? `${base}, ${sal} ${name}` : `${base}, ${sal}`;
+  }
+  return name ? `${base}, ${name}` : base;
+}
+
+export function formatUserProfileForPrompt(profile: UserProfile, now = new Date()): string {
+  const timeStr = (() => {
+    try {
+      return new Intl.DateTimeFormat('fr-FR', {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(now);
+    } catch {
+      return now.toISOString();
+    }
+  })();
+  const hour = now.getHours();
+  const moment =
+    hour >= 5 && hour < 12
+      ? 'matin'
+      : hour >= 12 && hour < 18
+        ? 'après-midi'
+        : hour >= 18 && hour < 22
+          ? 'soirée'
+          : 'nuit';
+  const name = profile.displayName.trim();
+  const sal = profile.salutation.trim();
+  const styleNote =
+    profile.civilityStyle === 'vouvoiement_majestueux'
+      ? 'Vouvoiement élégant, raffiné et réactif (façon majordome personnel / J.A.R.V.I.S. : « Tout de suite », « Bien entendu », « À votre service », « Considérez que c’est fait », « Permettez-moi »).'
+      : profile.civilityStyle === 'vouvoiement_chaleureux'
+        ? 'Vouvoiement chaleureux, naturel et poli (« Avec plaisir », « Très bien », « Je m’en occupe tout de suite », « Excellente initiative »).'
+        : 'Tutoiement complice, respectueux et attentif (« Avec plaisir », « C’est parti », « Bien noté », « Je m’en occupe »).';
+
+  const identityLine = name
+    ? `Tu connais personnellement ton interlocuteur : il s’appelle ${name}${sal && sal.toLowerCase() !== 'aucune' ? ` et préfère que tu l’appelles « ${sal} » ou « ${sal} ${name} »` : ''}. Reconnais-le naturellement sans réciter sa fiche.`
+    : `L’utilisateur n’a pas encore indiqué son prénom${sal && sal.toLowerCase() !== 'aucune' ? ` (formule provisoire : « ${sal} »)` : ''}. Si l’occasion s’y prête au début de la discussion, demande-lui poliment comment il souhaite que tu l’appelles ; dès qu’il te le dit, appelle immédiatement l’outil mettre_a_jour_profil.`;
+
+  return [
+    `Date et heure locales : ${timeStr} (${moment}).`,
+    identityLine,
+    `Registre et civilités : ${styleNote}`,
+  ].join('\n');
+}
+
+export function loadPreferredMicId(): string {
+  try {
+    return localStorage.getItem(MIC_DEVICE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function savePreferredMicId(deviceId: string): void {
+  try {
+    if (deviceId) {
+      localStorage.setItem(MIC_DEVICE_KEY, deviceId);
+    } else {
+      localStorage.removeItem(MIC_DEVICE_KEY);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+export const DEFAULT_AUDIO_SETTINGS: AudioProcessingSettings = {
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+};
+
+export function loadAudioSettings(): AudioProcessingSettings {
+  try {
+    const raw = localStorage.getItem(AUDIO_SETTINGS_KEY);
+    if (!raw) return { ...DEFAULT_AUDIO_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<AudioProcessingSettings>;
+    return {
+      echoCancellation: parsed.echoCancellation !== false,
+      noiseSuppression: parsed.noiseSuppression !== false,
+      autoGainControl: parsed.autoGainControl !== false,
+    };
+  } catch {
+    return { ...DEFAULT_AUDIO_SETTINGS };
+  }
+}
+
+export function saveAudioSettings(settings: AudioProcessingSettings): void {
+  try {
+    localStorage.setItem(AUDIO_SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore
+  }
 }
 
 export function createId(prefix = 'id'): string {
@@ -228,6 +481,7 @@ export function clearWorkspaceStorage(): void {
     localStorage.removeItem(WORKSPACE_STORAGE_KEY);
     localStorage.removeItem(DRAFT_STORAGE_KEY);
     localStorage.removeItem(CONVERSATION_STORAGE_KEY);
+    localStorage.removeItem(MEMORY_STORAGE_KEY);
   } catch {
     // Ignore
   }
@@ -260,7 +514,13 @@ export function saveProjectDraft(draft: ProjectDraft | null): void {
 export function estimateLocalStorageBytes(): number {
   try {
     let total = 0;
-    const keys = [WORKSPACE_STORAGE_KEY, DRAFT_STORAGE_KEY, CONVERSATION_STORAGE_KEY];
+    const keys = [
+      WORKSPACE_STORAGE_KEY,
+      DRAFT_STORAGE_KEY,
+      CONVERSATION_STORAGE_KEY,
+      MEMORY_STORAGE_KEY,
+      USER_PROFILE_KEY,
+    ];
     for (const key of keys) {
       const val = localStorage.getItem(key);
       if (val) {

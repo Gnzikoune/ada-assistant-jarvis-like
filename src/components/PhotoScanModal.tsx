@@ -369,7 +369,7 @@ export function PhotoScanModal({
                   <div className="space-y-4">
                     <div>
                       <label htmlFor="scan-hint" className="mb-1 block text-xs font-medium text-[#CBD5E1]">
-                        Indication optionnelle pour Ada
+                        Indication optionnelle pour Astra
                       </label>
                       <textarea
                         id="scan-hint"
@@ -488,7 +488,7 @@ export function PhotoScanModal({
                 Identification des pièces en cours…
               </p>
               <p className="mt-2 max-w-md text-sm text-[#94A3B8]">
-                Ada extrait le nom, la catégorie, la quantité estimée et un niveau de confiance. Vous validerez chaque ligne juste après.
+                Astra extrait le nom, la catégorie, la quantité estimée et un niveau de confiance. Vous validerez chaque ligne juste après.
               </p>
               <button
                 type="button"

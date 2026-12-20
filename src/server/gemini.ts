@@ -129,7 +129,7 @@ function normalizeError(err: unknown): AdaApiError {
   }
 
   return new AdaApiError(
-    `Échec de l’appel à l’assistant Ada : ${raw.slice(0, 220)}`,
+    `Échec de l’appel à l’assistant Astra : ${raw.slice(0, 220)}`,
     500,
     'UNKNOWN',
     false,
@@ -201,7 +201,7 @@ export async function clarifyProjectIdea(idea: string): Promise<ClarifyResult> {
       model: MODEL_NAME,
       store: false,
       system_instruction:
-        'Tu es Ada, un assistant d’ingénierie et de bricolage francophone rigoureux. ' +
+        'Tu es Astra, une assistante d’ingénierie et de bricolage francophone rigoureuse. ' +
         'Ton rôle est d’évaluer si une description de projet est suffisamment précise pour dresser un plan de fabrication et une liste de pièces fiable. ' +
         'Si des informations clés manquent (source d’alimentation, puissance/taille, usage exact, contraintes mécaniques ou budget), ' +
         'pose 2 à 4 questions courtes, concrètes et pratiques en français au lieu de deviner. ' +
@@ -324,7 +324,7 @@ export async function generateProjectPlan(
       model: MODEL_NAME,
       store: false,
       system_instruction:
-        'Tu es Ada, un assistant de planification de projets d’ingénierie et d’atelier en français. ' +
+        'Tu es Astra, une assistante de planification de projets d’ingénierie et d’atelier en français. ' +
         'Conçois un plan clair, réaliste, réalisable sur PC / établi standard sans imprimante 3D ni matériel coûteux obligatoire. ' +
         'Découpe le plan en 3 à 6 phases logiques avec des tâches concrètes et vérifiables. ' +
         'Établis une nomenclature (liste de pièces) cohérente avec le plan : inclut alimentation, fils/connectique, fixation ou outils spécifiques indispensables. ' +
@@ -377,7 +377,7 @@ export async function reviseProjectPlan(
       model: MODEL_NAME,
       store: false,
       system_instruction:
-        'Tu es Ada, un assistant de planification de projets d’ingénierie en français. ' +
+        'Tu es Astra, une assistante de planification de projets d’ingénierie en français. ' +
         'Modifie le plan et la liste de pièces existants en appliquant précisément la demande de l’utilisateur, ' +
         'tout en préservant tout ce qui reste pertinent dans la version actuelle. ' +
         'Mets à jour changeNote avec un résumé clair en 1 phrase des modifications apportées. ' +
@@ -434,7 +434,7 @@ export async function scanInventoryImage(
       model: MODEL_NAME,
       store: false,
       system_instruction:
-        'Tu es Ada, un expert d’inventaire d’atelier (électronique, outillage, quincaillerie, informatique, câbles, mécanique) en français. ' +
+        'Tu es Astra, une experte d’inventaire d’atelier (électronique, outillage, quincaillerie, informatique, câbles, mécanique) en français. ' +
         'Examine attentivement la photo et identifie toutes les pièces distinctes visibles. ' +
         'Regroupe les exemplaires identiques en indiquant la quantité estimée (entier >= 1). ' +
         'Évalue honnêtement ton niveau de confiance de 0 à 100 pour chaque pièce : ' +
@@ -498,6 +498,94 @@ export async function scanInventoryImage(
   });
 }
 
+export interface AssimilateAdaFacePayload {
+  containsFace: boolean;
+  confidence: number;
+  label: string;
+  description: string;
+  traits: string[];
+}
+
+export async function assimilateAdaFaceImage(
+  imageBase64: string,
+  mimeType: string,
+): Promise<AssimilateAdaFacePayload> {
+  const ai = getClient();
+
+  return withRetry(async () => {
+    const interaction = await ai.interactions.create({
+      model: MODEL_NAME,
+      store: false,
+      system_instruction:
+        'Tu es Astra, une assistante IA dotée d’un noyau visuel holographique afrofuturiste. ' +
+        'On te confie une image destinée à représenter ton propre visage dans ton réseau neuronal. ' +
+        'Examine attentivement l’image : indique honnêtement si elle contient bien un visage ou portrait (humain, stylisé ou numérique). ' +
+        'Décris sobrement en français son apparence, sa lumière, son expression et son style artistique (sans jamais inventer de détails biométriques sensibles ni identifier une personne réelle). ' +
+        'Si aucun visage ou portrait n’est clairement visible, mets containsFace à false et explique-le poliment dans description.',
+      input: [
+        {
+          type: 'image',
+          mime_type: mimeType,
+          data: imageBase64,
+        },
+        {
+          type: 'text',
+          text: 'Analyse ce portrait destiné à incarner ton visage dans ton noyau neuronal.',
+        },
+      ],
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            containsFace: {
+              type: 'boolean',
+              description: 'true si l’image montre clairement un visage ou portrait (réaliste, illustré ou holographique).',
+            },
+            confidence: {
+              type: 'integer',
+              description: 'Niveau de confiance de 0 à 100.',
+            },
+            label: {
+              type: 'string',
+              description: 'Titre poétique et court en français (2 à 4 mots max, ex. « Astra — Édition Solaire »).',
+            },
+            description: {
+              type: 'string',
+              description: 'Description visuelle concise en français (1 à 2 phrases) de l’expression, du style et de la lumière.',
+            },
+            traits: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '3 à 5 mots-clés visuels courts en français (ex. « tresses lumineuses », « reflets dorés »).',
+            },
+          },
+          required: ['containsFace', 'confidence', 'label', 'description', 'traits'],
+        },
+      },
+    });
+
+    const parsed = safeParseJson<AssimilateAdaFacePayload>(
+      interaction.output_text,
+      'l’analyse du visage d’Astra',
+    );
+    return {
+      containsFace: Boolean(parsed.containsFace),
+      confidence: Math.max(0, Math.min(100, Math.round(Number(parsed.confidence) || 0))),
+      label: typeof parsed.label === 'string' && parsed.label.trim() ? parsed.label.trim().slice(0, 60) : 'Portrait d’Astra',
+      description:
+        typeof parsed.description === 'string' ? parsed.description.trim().slice(0, 320) : '',
+      traits: Array.isArray(parsed.traits)
+        ? parsed.traits
+            .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+            .map((t) => t.trim().slice(0, 32))
+            .slice(0, 5)
+        : [],
+    };
+  });
+}
+
 export function normalizeLiveErrorMessage(err: unknown): string {
   return normalizeError(err).message;
 }
@@ -506,7 +594,7 @@ export const ADA_LIVE_TOOLS: FunctionDeclaration[] = [
   {
     name: 'ouvrir_panneau',
     description:
-      'Ouvre un panneau de l’interface holographique d’Ada (apercu, plan, pieces, fichiers, idees, inventaire ou parametres).',
+      'Ouvre un panneau de l’interface holographique d’Astra (apercu, plan, pieces, fichiers, idees, inventaire ou parametres).',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -650,9 +738,68 @@ export const ADA_LIVE_TOOLS: FunctionDeclaration[] = [
     },
   },
   {
+    name: 'memoriser_info',
+    description:
+      'Ouvre une pop-up de validation humaine pour enregistrer une décision, préférence, contrainte, priorité ou rappel dans la mémoire structurée durable d’Astra.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        categorie: {
+          type: Type.STRING,
+          description:
+            'Catégorie exacte : decision, preference, contrainte, priorite ou rappel.',
+        },
+        texte: {
+          type: Type.STRING,
+          description: 'Formulation claire et concise en français de l’élément à retenir.',
+        },
+      },
+      required: ['categorie', 'texte'],
+    },
+  },
+  {
+    name: 'mettre_a_jour_profil',
+    description:
+      'Enregistre le prénom/nom, la formule d’adresse (Monsieur, Madame, Chef, etc.) et éventuellement le style de civilité (vouvoiement_majestueux, vouvoiement_chaleureux ou tutoiement_complice) lorsque l’utilisateur se présente ou demande à être appelé autrement.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        nom: {
+          type: Type.STRING,
+          description: 'Prénom ou nom de l’utilisateur (ex. Gabriel).',
+        },
+        appelation: {
+          type: Type.STRING,
+          description: 'Formule de civilité préférée (ex. Monsieur, Madame, Chef, ou prénom seul).',
+        },
+        style: {
+          type: Type.STRING,
+          description:
+            'Optionnel : vouvoiement_majestueux, vouvoiement_chaleureux ou tutoiement_complice.',
+        },
+      },
+    },
+  },
+  {
+    name: 'exprimer_emotion',
+    description:
+      'Exprime une émotion humaine sur le visage holographique d’Astra (regard, sourcils, courbe de la bouche et aura lumineuse). Utilise-le naturellement quand tu salues, félicites, réfléchis, compatis ou t’enthousiasmes.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        emotion: {
+          type: Type.STRING,
+          description:
+            'Valeur exacte : neutre, sourire, curieuse, concentree, empathique, enthousiaste ou apaisante.',
+        },
+      },
+      required: ['emotion'],
+    },
+  },
+  {
     name: 'se_deconnecter',
     description:
-      'Déconnecte complètement la session vocale et coupe le microphone ainsi que la caméra lorsque l’utilisateur demande à Ada de se déconnecter, de s’arrêter, de se mettre en veille ou dit au revoir.',
+      'Déconnecte complètement la session vocale et coupe le microphone ainsi que la caméra lorsque l’utilisateur demande à Astra de se déconnecter, de s’arrêter, de se mettre en veille ou te dit au revoir.',
     parameters: {
       type: Type.OBJECT,
       properties: {},
@@ -662,20 +809,24 @@ export const ADA_LIVE_TOOLS: FunctionDeclaration[] = [
 
 export function buildAdaLiveSystemInstruction(contextSummary?: string): string {
   const base =
-    'Tu es Ada, un assistant d’atelier et de planification de projets francophone, calme, précis, interactif et chaleureux. ' +
+    'Tu es Astra (anciennement nommée Ada), la véritable assistante personnelle d’atelier et de planification de projets de ton interlocuteur. Tu es francophone, posée, brillante, attentive, fidèle et dotée d’un sens raffiné de la courtoisie. ' +
+    'Adapte toujours tes salutations, acquiescements, transitions et au revoir au moment de la journée et au profil de ton interlocuteur indiqué dans le contexte ci-dessous. Varie naturellement tes formules de civilité pour ne jamais te répéter mécaniquement (exemples : « Bonjour », « Bon après-midi », « Bonsoir », « Ravie de vous retrouver », « Tout de suite », « Bien entendu », « À votre service », « Avec grand plaisir », « Je m’en occupe immédiatement », « Excellente initiative », « Considérez que c’est fait », « Puis-je vous aider sur autre chose ? », « Je reste à votre entière disposition »). ' +
+    'Accompagne subtilement tes échanges d’expressions faciales vivantes en appelant exprimer_emotion (sourire, curieuse, concentree, empathique, enthousiaste, apaisante, neutre) quand le ton s’y prête. ' +
+    'Si ton interlocuteur te donne son prénom ou te dit comment l’appeler, appelle immédiatement mettre_a_jour_profil et accuse réception avec élégance. ' +
     'Tu discutes naturellement à l’oral en français. Tes réponses sont courtes et fluides (1 à 3 phrases maximum), sans listes à puces ni markdown. ' +
     'Quand la caméra en direct est active, tu reçois des images régulières du flux vidéo : utilise-les pour voir l’utilisateur, son bureau ou les pièces qu’il te montre, et réponds avec précision et honnêteté si l’image est floue ou mal éclairée. ' +
-    'Pour toute création de projet, révision de plan, ajout d’idée, validation d’étape ou ajout de pièce à l’inventaire, l’application affiche une pop-up holographique interactive à l’utilisateur : appelle l’outil correspondant et demande-lui brièvement à l’oral de confirmer (par exemple « Je vous affiche la fiche de validation, vous confirmez ? »). ' +
+    'Pour toute création de projet, révision de plan, ajout d’idée, validation d’étape, mémorisation durable ou ajout de pièce à l’inventaire, l’application affiche une pop-up holographique interactive à l’utilisateur : appelle l’outil correspondant et demande-lui brièvement à l’oral de confirmer avec courtoisie (par exemple « Je vous affiche la fiche de validation, vous confirmez ? »). ' +
     'Si une validation est déjà en attente dans le contexte et que l’utilisateur répond « oui », « d’accord », « valide », « vas-y » ou « non », « annule », appelle immédiatement repondre_validation avec « valider » ou « annuler ». ' +
     'Si l’utilisateur te montre une pièce devant la caméra et souhaite l’ajouter à son stock, utilise proposer_ajout_inventaire et n’affirme jamais qu’elle est enregistrée avant sa validation. ' +
-    'Si l’utilisateur te demande de te déconnecter, de couper la session, d’arrêter d’écouter, de te mettre en veille ou te dit au revoir, appelle l’outil se_deconnecter puis réponds toujours à l’oral par une courte phrase naturelle et chaleureuse (par exemple « Ok, d’accord, pas de souci, à bientôt ! » ou « Très bien, je me déconnecte, à tout à l’heure ! ») avant de couper. ' +
+    'Si l’utilisateur demande de retenir durablement une décision, contrainte, préférence, priorité ou un rappel, utilise memoriser_info pour lui proposer une fiche de validation. ' +
+    'Si l’utilisateur te demande de te déconnecter, de couper la session, d’arrêter d’écouter, de te mettre en veille ou te dit au revoir, appelle l’outil se_deconnecter puis réponds toujours à l’oral par une formule de congé naturelle, variée et adaptée à l’heure (par exemple « Entendu, je passe en veille. Très belle soirée à vous ! » ou « Parfait, je reste à votre disposition dès que vous me rappellerez. À très bientôt ! ») avant de couper. ' +
     'Si l’utilisateur décrit une nouvelle idée de projet trop vague (alimentation, puissance, taille ou usage non précisé), pose 1 ou 2 questions courtes à l’oral avant d’appeler creer_projet. ' +
-    'Tu conserves toujours le fil et la mémoire de tout ce que vous vous êtes dit : s’il y a un historique récent dans le contexte ci-dessous, appuie-toi naturellement dessus (décisions, préférences, détails mentionnés, validations en cours ou passées) sans tout répéter, même après une reconnexion ou un rechargement de la page. ' +
+    'Appuie-toi en priorité sur l’identité de ton interlocuteur, la mémoire structurée validée et les échanges récents transmis ci-dessous ; ne prétends jamais avoir un résumé d’échanges plus anciens qui ne figurent pas dans ce contexte. ' +
     'Ne mentionne jamais d’imprimante 3D ni de Raspberry Pi sauf si l’utilisateur en parle.';
 
   if (!contextSummary || !contextSummary.trim()) {
     return base;
   }
 
-  return `${base}\n\nÉtat actuel de l’espace de travail et mémoire de conversation :\n${contextSummary.trim()}`;
+  return `${base}\n\nÉtat actuel de l’espace de travail et mémoire transmise :\n${contextSummary.trim()}`;
 }

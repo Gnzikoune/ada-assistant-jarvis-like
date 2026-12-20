@@ -15,3 +15,9 @@ services:
         value: "22"
       - key: GEMINI_API_KEY
         sync: false
+      - key: ADA_ACCESS_PASSCODE
+        sync: false
+      - key: ADA_DAILY_REQUEST_LIMIT
+        value: "150"
+      - key: ADA_ALLOWED_ORIGINS
+        sync: false

@@ -7,8 +7,10 @@ interface SpatialConnectorsProps {
   refreshKey: string;
 }
 
+type ConnectorNodeId = Exclude<HudNodeId, 'terminal'>;
+
 interface NodeStyleConfig {
-  id: HudNodeId;
+  id: ConnectorNodeId;
   stroke: string;
   activeStroke: string;
   pulse: string;
@@ -164,7 +166,7 @@ function computeSmartBezier(
  */
 export function SpatialConnectors({ active, refreshKey }: SpatialConnectorsProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const refsMap = useRef<Record<HudNodeId, NodeDomRefs>>({
+  const refsMap = useRef<Record<ConnectorNodeId, NodeDomRefs>>({
     fichiers: { group: null, halo: null, line: null, pulse: null, ringStart: null, dotStart: null, ringEnd: null, dotEnd: null },
     idees: { group: null, halo: null, line: null, pulse: null, ringStart: null, dotStart: null, ringEnd: null, dotEnd: null },
     brief: { group: null, halo: null, line: null, pulse: null, ringStart: null, dotStart: null, ringEnd: null, dotEnd: null },

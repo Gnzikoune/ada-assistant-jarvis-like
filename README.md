@@ -2,7 +2,7 @@
 
 # Ada — Assistant de Projet et d'Inventaire
 
-**Interface spatiale holographique, discussion vocale temps réel, vision en direct et gestion d'atelier local-first.**
+**Interface spatiale holographique, discussion vocale temps réel, vision en direct, terminal `ADA.SYS` multi-écrans et gestion d'atelier local-first.**
 
 ![React](https://img.shields.io/badge/React-19-06B6D4?style=flat-square&logo=react&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-7.0-3178C6?style=flat-square&logo=typescript&logoColor=white)
@@ -10,7 +10,9 @@
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4.3-0EA5E9?style=flat-square&logo=tailwindcss&logoColor=white)
 ![Express](https://img.shields.io/badge/Express-4.21-0F172A?style=flat-square&logo=express&logoColor=white)
 ![WebSockets](https://img.shields.io/badge/WebSocket-Live_Audio_%26_Video-14B8A6?style=flat-square)
-![Gemini](https://img.shields.io/badge/Google_Gemini-API-4285F4?style=flat-square&logo=google&logoColor=white)
+![Tests](https://img.shields.io/badge/Tests-17%20passants-10B981?style=flat-square)
+
+**[📘 Consulter le Module spécialisé Atelier (`docs/MODULE_ATELIER.md`)](docs/MODULE_ATELIER.md)**
 
 </div>
 
@@ -19,61 +21,82 @@
 ## Sommaire
 
 - [Présentation](#présentation)
+- [Module spécialisé Atelier](#module-spécialisé-atelier)
 - [Fonctionnalités clés](#fonctionnalités-clés)
 - [Architecture technique](#architecture-technique)
-- [Pile technologique](#pile-technologique)
 - [Structure du projet](#structure-du-projet)
 - [Démarrage rapide en local](#démarrage-rapide-en-local)
 - [Variables d'environnement](#variables-denvironnement)
-- [API Serveur et outils vocaux](#api-serveur-et-outils-vocaux)
-- [Déploiement (Vercel vs Serveur persistant)](#déploiement-vercel-vs-serveur-persistant)
-- [Stockage local et confidentialité](#stockage-local-et-confidentialité)
-- [Sécurité](#sécurité)
-- [Évolutions envisagées](#évolutions-envisagées)
+- [API Serveur, sécurité et outils vocaux](#api-serveur-sécurité-et-outils-vocaux)
+- [Sauvegarde complète ZIP v2](#sauvegarde-complète-zip-v2)
+- [Déploiement gratuit sur Render](#déploiement-gratuit-sur-render)
+- [Tests automatisés](#tests-automatisés)
+- [Confidentialité et sécurité](#confidentialité-et-sécurité)
 
 ---
 
 ## Présentation
 
-**Ada** est une application web full-stack entièrement en **français** dédiée à la conception de projets techniques (électronique, mécanique, impression 3D, bricolage, informatique) et à la gestion de l'inventaire d'atelier.
+**Ada** est une application web full-stack entièrement en **français** dédiée à la conception de projets techniques (électronique, mécanique, bricolage, informatique) et à la gestion de l'inventaire d'atelier.
 
-Elle combine :
-- une **interface holographique spatiale** centrée autour d'une sphère géodésique interactive ;
-- une **conversation vocale bidirectionnelle en temps réel** (full-duplex avec interruption naturelle et extinction par commande vocale) ;
-- une **vision caméra en direct** permettant à Ada d'observer votre espace de travail et de proposer l'ajout de pièces ;
-- une **architecture local-first** qui conserve l'ensemble des projets, de l'inventaire et des photos directement dans le navigateur de l'utilisateur.
+Elle associe :
+- une **interface holographique adaptative** (mobile épuré sans cartes, moniteur de bureau avec 5 cartes déplaçables, grand écran / TV) ;
+- un **terminal visuel `ADA.SYS`** affichant chaque étape en temps réel sur tous les écrans ;
+- une **assistante vocale personnalisée** qui reconnaît son interlocuteur, adapte ses civilités à l'heure de la journée et pilote l'atelier en full-duplex ;
+- une **vision caméra en direct** avec ajout de pièces soumis à validation humaine ;
+- une **sécurité renforcée** (code d'accès personnel, jetons en mémoire, billets WebSocket à usage unique, quotas quotidiens) et une **sauvegarde ZIP intégrale vérifiée par SHA-256**.
+
+---
+
+## Module spécialisé Atelier
+
+Toute la documentation opérationnelle pour utiliser Ada au quotidien dans un atelier physique est regroupée dans un guide dédié :
+
+**[➡️ Ouvrir `docs/MODULE_ATELIER.md`](docs/MODULE_ATELIER.md)**
+
+Ce module couvre :
+- l'affichage multi-écrans (**téléphone**, **moniteur**, **TV murale**) ;
+- la lecture des codes couleur du terminal **`ADA.SYS`** ;
+- le réglage d'un **microphone externe** (BM-800, carte son V8) et des traitements audio ;
+- la **caméra d'établi** et l'inventaire photo par emplacements ;
+- la **reconnaissance personnelle et les civilités** d'Ada ;
+- la routine de **sauvegarde/restauration ZIP v2** ;
+- le **dépannage Render** et les vérifications de sécurité.
 
 ---
 
 ## Fonctionnalités clés
 
 ### 1. Planification structurée et versionnée
-- Transformation d'une idée en langage naturel en **questions de clarification** puis en un **plan complet en phases** avec liste de pièces estimées.
-- Révisions manuelles ou assistées par IA depuis la vue détaillée.
-- **Historique complet des versions** avec prévisualisation et restauration.
+- Clarification automatique d'une idée puis génération d'un **plan complet en phases** avec nomenclature estimée.
+- Révisions manuelles ou assistées par IA, **historique complet des versions** et restauration.
 - Export instantané en **Markdown** (`.md`) et **JSON** (`.json`).
 
-### 2. Inventaire d'atelier par photo et par caméra
-- Capture via **webcam** (avec mémorisation de la caméra préférée : intégrée ou externe USB) ou **import d'image**.
-- Analyse visuelle structurée (nom, catégorie, quantité estimée, note) avec **validation humaine obligatoire** avant tout enregistrement.
-- Recherche, filtres par catégorie et emplacement physique optionnel (boîte, tiroir, étagère), ajustement inline `- / +`, édition, suppression avec **Annuler** et stockage local des photos via `IndexedDB`.
+### 2. Inventaire d'atelier & comparaison au stock
+- Capture via **webcam / caméra USB** ou **import d'image** avec **validation humaine obligatoire**.
+- Rapprochement automatique projet / stock (*Disponibles*, *Insuffisantes*, *Manquantes*) avec normalisation unifiée (ex. `10kΩ` ↔ `10k ohm`).
+- Liste d'achats interactive, ajout rapide au stock, emplacements physiques et stockage des photos dans `IndexedDB`.
 
-### 3. Comparaison projet & stock
-- Rapprochement automatique entre la nomenclature du projet actif et l'inventaire en trois groupes : **Disponibles**, **Insuffisantes** et **Manquantes**.
-- Association manuelle possible pour affiner la correspondance.
-- **Liste d'achats interactive** avec cases à cocher, ajout rapide `+X au stock`, copie et export Markdown/JSON.
+### 3. Voix temps réel (`AudioWorklet`) & Vision en direct
+- Audio bidirectionnel (`16 kHz` PCM en entrée via **`AudioWorkletNode`** avec repli automatique, `24 kHz` PCM en sortie) et interruption naturelle.
+- **Sélecteur de microphone** mémorisé, réglages persistants (*écho*, *réduction du bruit*, *gain automatique*), indicateur de niveau micro en direct.
+- Contrôle de congestion WebSocket (`bufferedAmount`), reconnexion automatique limitée à **2 tentatives** et aperçu caméra PiP (1 FPS).
 
-### 4. Voix temps réel & Vision en direct
-- Connexion audio bidirectionnelle (`16 kHz` PCM en entrée, `24 kHz` PCM en sortie) avec transcription live en français et interruption vocale naturelle (*barge-in*).
-- Envoi de trames vidéo JPEG en direct (**1 FPS**) avec aperçu PiP discret, gestion du miroir selon le type de caméra et sélection persistante dans les **Paramètres**.
-- Déconnexion vocale propre : Ada prononce sa phrase d'au revoir avant de couper le micro, la caméra et la session.
-- **Pop-ups holographiques de validation** interactifs et modifiables (utilisables à la souris, au clavier `Entrée` / `Échap`, ou directement à la voix en disant « oui, valide » / « annule »).
+### 4. Identité, civilités naturelles et mémoire transparente
+- **Profil utilisateur** (`displayName`, `salutation`, registre relationnel) modifiable dans les paramètres ou directement à la voix via `mettre_a_jour_profil`.
+- **Salutations contextuelles** selon l'heure (*Bonjour*, *Bon après-midi*, *Bonsoir*) et formules de politesse variées.
+- **Mémoire structurée validée** (décisions, préférences, contraintes, priorités, rappels) éditable et activable note par note.
+- **Fenêtre conversationnelle honnête** : les échanges anciens exclus de la fenêtre transmise ne sont jamais présentés comme résumés, et un **aperçu exact du contexte** est inspectable dans les paramètres.
 
-### 5. Interface holographique interactive
-- Sphère géodésique 3D animée à 60 FPS (`<canvas>`), cadran optique gradué, comètes orbitales et parallaxe curseur.
-- **5 cartes en verre optique biseauté** (*Fichiers*, *Idées*, *Brief du projet*, *Plan du projet*, *Prochaines étapes*) **librement déplaçables par glisser-déposer**.
-- Fibres optiques Bezier calculées dynamiquement à 60 FPS : elles s'étirent et changent automatiquement de face d'ancrage selon la position de chaque carte autour du cœur.
-- Mémorisation automatique de la disposition personnalisée (double-clic sur un en-tête ou bouton **Replacer les cartes** pour réinitialiser).
+### 5. Terminal visuel `ADA.SYS` universel (Mobile, Moniteur, TV)
+- Bandeau compact centré sous l'en-tête sur **mobile et tablette**.
+- Console fixe en haut à gauche sur **moniteur** avec mise à l'échelle automatique pour **grands écrans / TV** (`≥ 1536px`).
+- Mode replié affichant les 3 dernières opérations horodatées, dépliable jusqu'à 24 entrées avec bouton de purge.
+
+### 6. Interface holographique interactive
+- Sphère géodésique 3D animée à 60 FPS (`<canvas>`) réactive au volume audio.
+- Sur desktop/TV : **5 cartes en verre optique biseauté** librement déplaçables et reliées par fibres optiques Bezier calculées en temps réel.
+- Sur mobile : **vue pure sans cartes** centrée sur la sphère tactile.
 
 ---
 
@@ -82,44 +105,38 @@ Elle combine :
 ```mermaid
 flowchart LR
   subgraph Client["Navigateur (React 19 + Vite)"]
-    UI["Interface spatiale HUD\n(Canvas 3D + Cartes déplaçables)"]
-    LiveHook["useAdaLive\n(Audio PCM 16/24 kHz + Vidéo 1 FPS)"]
-    LocalDB["Stockage local privé\n(localStorage + IndexedDB)"]
+    UI["HUD universel\n(Sphère 3D + Terminal ADA.SYS + Cartes desktop)"]
+    AuthUI["AuthGate\n(Jeton Bearer en mémoire uniquement)"]
+    LiveHook["useAdaLive\n(AudioWorklet PCM 16/24 kHz + Vidéo 1 FPS)"]
+    Backup["Backup ZIP v2\n(JSZip + SHA-256)"]
+    LocalDB["Stockage local\n(localStorage + IndexedDB)"]
     UI <--> LocalDB
     UI <--> LiveHook
+    UI <--> Backup
+    AuthUI --> UI
   end
 
   subgraph Server["Serveur Node.js (Express + ws)"]
-    REST["Routes REST\n/api/health, /api/project/*, /api/inventory/scan"]
-    WS["Pont WebSocket\n/api/live"]
+    Sec["src/server/security.ts\n(Auth scrypt, Origin, RateLimit, Tickets WS, Quota)"]
+    REST["Routes REST protégées\n/api/auth/*, /api/live/token, /api/project/*, /api/inventory/scan"]
+    WS["Pont WebSocket sécurisé\n/api/live?token=..."]
     GeminiMod["src/server/gemini.ts\n(@google/genai)"]
+    REST --> Sec
+    WS --> Sec
     REST --> GeminiMod
     WS --> GeminiMod
   end
 
   subgraph External["Google Gemini API"]
     GenModel["Modèle texte & vision\n(gemini-helium)"]
-    LiveModel["Modèle Live audio/vidéo\n(gemini-4-live · voix Zephyr)"]
+    LiveModel["Modèle Live audio/vidéo\n(gemini-4-live)"]
   end
 
-  UI -- "HTTP JSON" --> REST
-  LiveHook <-- "WebSocket bidirectionnel" --> WS
+  UI -- "HTTP JSON + Bearer" --> REST
+  LiveHook <-- "WebSocket (ticket usage unique)" --> WS
   GeminiMod --> GenModel
   GeminiMod <-- "BidiGenerateContent (v1beta)" --> LiveModel
 ```
-
----
-
-## Pile technologique
-
-| Couche | Technologies |
-| --- | --- |
-| **Interface** | React 19, TypeScript, Tailwind CSS v4, Lucide React |
-| **Rendu spatial** | HTML5 Canvas 2D (sphère 3D / particules), SVG dynamique piloté par DOM (`ResizeObserver` + `requestAnimationFrame`) |
-| **Build & Tooling** | Vite 8, TypeScript (`tsc --noEmit`), `tsx` |
-| **Serveur** | Node.js, Express 4, `ws` (WebSocketServer), `dotenv` |
-| **IA & Multimodale** | SDK `@google/genai` (REST JSON structuré + Live API `v1beta`) |
-| **Persistance** | `localStorage` (projets, inventaire, caméra, disposition) & `IndexedDB` (photos locales) |
 
 ---
 
@@ -127,38 +144,47 @@ flowchart LR
 
 ```text
 .
-├── index.html                    # Point d'entrée HTML & métadonnées
-├── metadata.json                 # Permissions frame (caméra, micro) et métadonnées
-├── package.json                  # Dépendances et scripts npm
-├── render.yaml                   # Configuration de déploiement Render (Blueprint gratuit)
-├── server.ts                     # Serveur Express + pont WebSocket /api/live
-├── tsconfig.json                 # Configuration TypeScript
-├── vite.config.ts                # Configuration Vite
-├── .env.example                  # Exemple de variables d'environnement (sans secret)
+├── docs/
+│   └── MODULE_ATELIER.md           # Guide spécialisé d'exploitation en atelier
+├── public/
+│   └── audio-pcm-processor.js      # AudioWorkletProcessor PCM 16 kHz
+├── tests/
+│   ├── matching.test.ts            # Tests rapprochement stock & exports Markdown
+│   ├── memory.test.ts              # Tests mémoire, civilités & profil utilisateur
+│   └── security.test.ts            # Tests scrypt, Origin, rate limit, tickets & quotas
+├── index.html                      # Point d'entrée HTML & métadonnées
+├── metadata.json                   # Permissions frame (caméra, micro)
+├── package.json                    # Dépendances et scripts npm (dont npm test)
+├── render.yaml                     # Blueprint de déploiement gratuit Render
+├── server.ts                       # Express + sécurité + pont WebSocket /api/live
+├── .env.example                    # Variables d'environnement documentées (sans secret)
 └── src/
-    ├── App.tsx                   # Scène principale, drag-and-drop HUD, orchestration vocale & validations
-    ├── index.css                 # Thème Tailwind v4, animations GPU & styles HUD
-    ├── main.tsx                  # Montage React
+    ├── App.tsx                     # Orchestration HUD, voix, profil, validations & logs
+    ├── index.css                   # Thème Tailwind v4, animations GPU & styles HUD
     ├── server/
-    │   └── gemini.ts             # Intégration Gemini REST + outils Live API en français
+    │   ├── gemini.ts               # Intégration Gemini REST + outils Live API
+    │   └── security.ts             # Hachage scrypt, sessions, Origin, quotas & tickets
     ├── types/
-    │   └── ada.ts                # Types métier (projets, phases, inventaire, comparaison)
+    │   └── ada.ts                  # Types métier (projets, mémoire, audio, profil)
     ├── lib/
-    │   ├── api.ts                # Client HTTP vers /api/*
-    │   ├── matching.ts           # Rapprochement projet/stock & exports Markdown/JSON
-    │   ├── photoDb.ts            # Stockage IndexedDB des photos locales
-    │   ├── storage.ts            # Persistance localStorage (workspace, brouillon, caméra, disposition HUD)
-    │   └── useAdaLive.ts         # Hook full-duplex audio PCM + vidéo 1 FPS + sélection caméra
+    │   ├── api.ts                  # Client HTTP (jeton Bearer uniquement en mémoire)
+    │   ├── backup.ts               # Export/restauration ZIP v2 + manifeste SHA-256
+    │   ├── matching.ts             # Rapprochement projet/stock & exports Markdown
+    │   ├── photoDb.ts              # IndexedDB transactionnel pour les photos locales
+    │   ├── storage.ts              # Persistance localStorage (workspace, mémoire, profil, audio)
+    │   └── useAdaLive.ts           # Hook full-duplex AudioWorklet, reconnexion & vidéo 1 FPS
     └── components/
-        ├── AdaValidationPopup.tsx # Pop-ups holographiques de validation (clic, clavier, voix)
-        ├── HexBackground.tsx      # Fond hexagonal, halos volumétriques & mires optiques
-        ├── HolographicSphere.tsx  # Cœur géodésique 3D animé réactif au volume audio
-        ├── HudOverlayViews.tsx    # Panneaux Plan, Pièces, Fichiers, Idées, Inventaire, Paramètres
-        ├── HudPanel.tsx           # Module holographique en verre optique déplaçable
-        ├── LiveCameraPreview.tsx  # Aperçu caméra en direct (PiP)
-        ├── PhotoScanModal.tsx     # Capture webcam / upload & validation d'inventaire
-        ├── SpatialConnectors.tsx  # Fibres optiques Bezier temps réel (60 FPS)
-        └── Toast.tsx              # Notifications discrètes avec action Annuler
+        ├── AdaValidationPopup.tsx  # Pop-ups holographiques de validation (clic, clavier, voix)
+        ├── AuthGate.tsx            # Écran de création / déverrouillage du code d'accès
+        ├── HexBackground.tsx       # Fond hexagonal & halos volumétriques
+        ├── HolographicSphere.tsx   # Cœur géodésique 3D réactif au son
+        ├── HudOverlayViews.tsx     # Panneaux Plan, Pièces, Fichiers, Idées, Inventaire, Paramètres
+        ├── HudPanel.tsx            # Carte en verre optique déplaçable (desktop/TV)
+        ├── HudTerminal.tsx         # Terminal visuel ADA.SYS universel (mobile, moniteur, TV)
+        ├── LiveCameraPreview.tsx   # Aperçu caméra en direct (PiP)
+        ├── PhotoScanModal.tsx      # Capture webcam / upload & validation d'inventaire
+        ├── SpatialConnectors.tsx   # Fibres optiques Bezier temps réel (60 FPS)
+        └── Toast.tsx               # Notifications discrètes avec action Annuler
 ```
 
 ---
@@ -167,152 +193,123 @@ flowchart LR
 
 ### Prérequis
 
-- **Node.js `>= 22`** (recommandé : `22.6+` ou `24 LTS` pour l'exécution native de TypeScript avec `node server.ts`, sinon `npx tsx server.ts`)
+- **Node.js `>= 22`**
 - Une **clé API Google Gemini** valide
-- Un navigateur moderne autorisant le **micro** et la **caméra** (`http://localhost:3000` est considéré comme origine sécurisée)
+- Un navigateur moderne autorisant le **micro** et la **caméra**
 
-### Installation
+### Installation et commandes
 
 ```bash
-# 1. Cloner le dépôt
-git clone https://github.com/<VOTRE_UTILISATEUR>/<VOTRE_DEPOT>.git
-cd <VOTRE_DEPOT>
-
-# 2. Installer les dépendances
+git clone https://github.com/Gnzikoune/ada-assistant-jarvis-like.git
+cd ada-assistant-jarvis-like
 npm install
-
-# 3. Configurer les variables d'environnement
 cp .env.example .env
-# Ouvrez .env et renseignez votre GEMINI_API_KEY
+# Renseignez GEMINI_API_KEY dans .env
 ```
-
-### Scripts disponibles
 
 | Commande | Description |
 | --- | --- |
-| `npm run dev` | Lance le serveur Express + Vite middleware + WebSocket `/api/live` sur le port `3000` |
+| `npm run dev` | Lance Express + Vite middleware + WebSocket `/api/live` sur le port `3000` |
+| `npm test` | Exécute les **17 tests automatisés** (`node:test` via `tsx`) |
 | `npm run lint` | Vérifie le typage TypeScript (`tsc --noEmit`) |
 | `npm run build` | Compile le frontend dans `dist/` via Vite |
-| `NODE_ENV=production npm start` | Démarre le serveur de production servant `dist/`, `/api/*` et `/api/live` |
-
-> **Astuce :** si votre version de Node.js est antérieure à `22.6`, remplacez la commande de démarrage production par `NODE_ENV=production npx tsx server.ts`.
+| `NODE_ENV=production npx tsx server.ts` | Démarre le serveur en mode production |
 
 ---
 
 ## Variables d'environnement
 
-Créez un fichier `.env` local (ignoré par Git) à partir de `.env.example` :
-
-| Variable | Obligatoire | Description |
-| --- | :---: | --- |
-| `GEMINI_API_KEY` | Oui | Clé API Google Gemini utilisée **exclusivement côté serveur** |
-| `PORT` | Non | Port d'écoute du serveur HTTP/WebSocket (défaut : `3000`) |
-| `NODE_ENV` | Non | `production` pour servir le build statique `dist/` |
-| `APP_URL` | Non | URL publique de déploiement (optionnelle, utile en référence) |
+| Variable | Obligatoire | Défaut | Explication simple |
+| --- | :---: | :---: | --- |
+| `GEMINI_API_KEY` | **Oui** | — | Clé API Google Gemini utilisée **exclusivement côté serveur** |
+| `ADA_ACCESS_PASSCODE` | Recommandé | *(setup unique)* | **Mot de passe personnel** que vous inventez (6 caractères min.) pour verrouiller Ada sur Internet |
+| `ADA_DAILY_REQUEST_LIMIT` | Non | `150` | Nombre maximal de requêtes / sessions vocales autorisées par jour |
+| `ADA_ALLOWED_ORIGINS` | Non | *(vide)* | Liste optionnelle d'adresses web externes autorisées (séparées par des virgules). **Laissez vide** tant que vous utilisez simplement l'URL fournie par Render |
+| `PORT` | Non | `3000` | Port d'écoute HTTP/WebSocket |
+| `NODE_ENV` | Non | `development` | `production` pour servir le build statique `dist/` |
 
 ---
 
-## API Serveur et outils vocaux
+## API Serveur, sécurité et outils vocaux
 
 ### Endpoints HTTP
 
-| Méthode | Route | Rôle |
-| --- | --- | --- |
-| `GET` | `/api/health` | Vérification d'état du serveur (`{ ok: true }`) |
-| `POST` | `/api/project/clarify` | Génère des questions de clarification à partir d'une idée |
-| `POST` | `/api/project/plan` | Produit un plan structuré en phases et une liste de pièces |
-| `POST` | `/api/project/revise` | Met à jour un projet existant selon une instruction en français |
-| `POST` | `/api/inventory/scan` | Analyse une image d'atelier et retourne une liste de pièces à valider |
+| Méthode | Route | Accès | Rôle |
+| --- | --- | :---: | --- |
+| `GET` | `/api/health` | Public | Sonde de santé (`{ ok: true }`) |
+| `GET` | `/api/auth/status` | Public | État du verrouillage (`needsSetup`, `envManaged`, quota) |
+| `POST` | `/api/auth/setup` | Public (1 fois) | Initialisation unique du code d'accès si `ADA_ACCESS_PASSCODE` absent |
+| `POST` | `/api/auth/login` | Public (limité) | Vérification du code d'accès et émission d'un jeton Bearer |
+| `POST` | `/api/auth/logout` | Protégé | Révocation de la session active |
+| `POST` | `/api/live/token` | Protégé | Émission d'un **ticket WebSocket à usage unique** (45 s) |
+| `POST` | `/api/project/clarify` | Protégé | Questions de clarification à partir d'une idée |
+| `POST` | `/api/project/plan` | Protégé | Génération d'un plan structuré en phases + pièces |
+| `POST` | `/api/project/revise` | Protégé | Révision versionnée d'un projet existant |
+| `POST` | `/api/inventory/scan` | Protégé | Analyse photo d'atelier (validation humaine requise) |
 
-### Pont WebSocket temps réel
-
-- **Route :** `WS /api/live` (ou `WSS /api/live` en production HTTPS)
-- **Flux montant :** chunks audio PCM 16 kHz, trames vidéo JPEG (1 FPS), messages texte, mises à jour de contexte, réponses d'outils.
-- **Flux descendant :** audio PCM 24 kHz, transcriptions entrée/sortie, interruptions, appels d'outils, statut de session.
-
-### Outils fonctionnels appelables à la voix par Ada
+### Outils vocaux d'Ada (`gemini-4-live`)
 
 | Outil | Effet |
 | --- | --- |
-| `ouvrir_panneau` | Ouvre un panneau (*Plan*, *Pièces*, *Fichiers*, *Idées*, *Inventaire*, *Paramètres*) |
-| `creer_projet` | Propose la création d'un nouveau projet via pop-up de validation |
-| `reviser_projet` | Propose une révision du projet actif via pop-up de validation |
+| `ouvrir_panneau` | Ouvre *Plan*, *Pièces*, *Fichiers*, *Idées*, *Inventaire* ou *Paramètres* |
+| `creer_projet` | Propose la création d'un nouveau projet (pop-up de validation) |
+| `reviser_projet` | Propose une révision du projet actif (pop-up de validation) |
 | `ajouter_idee` | Propose l'ajout d'une idée technique |
 | `cocher_prochaine_etape` | Propose de valider la prochaine tâche |
-| `proposer_ajout_inventaire` | Propose d'ajouter une pièce observée à la caméra (validation humaine requise) |
+| `proposer_ajout_inventaire` | Propose d'ajouter une pièce observée à la caméra |
+| `memoriser_info` | Propose d'enregistrer une note durable dans la mémoire structurée |
+| `mettre_a_jour_profil` | Retient le prénom, la formule d'adresse et le registre de civilité |
 | `repondre_validation` | Confirme ou annule à la voix la pop-up active |
 | `scanner_inventaire` | Ouvre la fenêtre de scan photo |
 | `basculer_camera_direct` | Active ou coupe la caméra en direct |
-| `se_deconnecter` | Termine la session proprement après le message d'au revoir |
+| `se_deconnecter` | Coupe proprement la session après la formule de congé |
 
 ---
 
-## Déploiement gratuit sur Render (Recommandé)
+## Sauvegarde complète ZIP v2
 
-Le dépôt inclut un fichier **`render.yaml`** prêt à l'emploi pour déployer **Ada** intégralement (interface React + API REST + WebSocket temps réel `/api/live` en HTTPS) sur le **forfait gratuit de Render**.
-
-### Étapes de mise en ligne
-
-1. Poussez ce dépôt sur votre compte **GitHub**.
-2. Connectez-vous sur [render.com](https://render.com) (avec votre compte GitHub).
-3. Cliquez sur **New + → Blueprint** et sélectionnez votre dépôt GitHub.
-4. Render détecte automatiquement `render.yaml` (`plan: free`, région `frankfurt`, santé `/api/health`).
-5. Renseignez votre clé **`GEMINI_API_KEY`** lorsqu'elle vous est demandée.
-6. Lancez le déploiement : votre application est accessible en **HTTPS** (indispensable pour le micro et la caméra en direct).
-
-> **Note sur le forfait gratuit :** Render met le service en veille après **15 minutes d'inactivité**. Le premier accès après une pause prend environ **40 à 50 secondes** pour se réveiller, puis Ada répond normalement en temps réel.
-
-### Déploiement manuel sur Render (sans Blueprint)
-
-| Champ | Valeur |
-| --- | --- |
-| **Runtime** | `Node` |
-| **Build Command** | `npm install --include=dev && npm run build` |
-| **Start Command** | `npx tsx server.ts` |
-| **Health Check Path** | `/api/health` |
-| **Variables d'env.** | `NODE_ENV=production`, `NODE_VERSION=22`, `GEMINI_API_KEY=<votre_clé>` |
-
-### Pourquoi pas Vercel ?
-
-Les **fonctions serverless de Vercel ne prennent pas en charge les serveurs WebSocket persistants** (`ws` sur `/api/live` dans `server.ts`). La voix et la caméra en direct d'Ada nécessitent un serveur Node.js persistant compatible WebSocket :
-
-| Plateforme | Gratuit ? | WebSocket `/api/live` | Remarque |
-| --- | :---: | :---: | --- |
-| **Render** | Oui | **Oui** | **Recommandé** — `render.yaml` inclus (veille après 15 min d'inactivité) |
-| **Google Cloud Run** | Quota mensuel | **Oui** | Mise à zéro quand inactif, configuration plus technique |
-| **Koyeb** | Oui | **Oui** | Mise à zéro quand inactif |
-| **Railway / Fly.io** | Non (essai / payant) | Oui | Adapté uniquement si vous passez en offre payante |
-| **Vercel (en l'état)** | Oui | **Non** | Incompatible avec le pont WebSocket `/api/live` |
+Accessible via **Paramètres → Sauvegarde complète (ZIP)** :
+- Contient `manifest.json` (format v2 + empreintes **SHA-256**), `workspace.json`, `conversation.json`, `memory.json`, `preferences.json` (disposition HUD, caméra, micro, réglages audio, profil utilisateur) et toutes les images `IndexedDB` dans `photos/`.
+- Restauration transactionnelle avec contrôle d'intégrité avant écriture et retour arrière automatique en cas d'erreur.
+- Compatibilité ascendante avec les anciens exports `.json`.
 
 ---
 
-## Stockage local et confidentialité
+## Déploiement gratuit sur Render
 
-Ada fonctionne en mode **local-first** : aucune base de données distante ni compte utilisateur n'est requis.
+Le dépôt inclut **`render.yaml`** (`plan: free`, région `frankfurt`, santé `/api/health`).
 
-- `localStorage` stocke : projets, versions, inventaire structuré, état de la liste d'achats, caméra préférée et positions personnalisées des cartes HUD.
-- `IndexedDB` stocke les images associées aux pièces de l'inventaire.
-- Les données restent strictement sur l'appareil/navigateur courant. Utilisez **Paramètres → Exporter JSON complet** / **Importer JSON** pour transférer ou sauvegarder votre atelier.
+1. Poussez ce dépôt sur **GitHub** (vérifiez dans **Settings** que le dépôt est bien *Private* si vous le souhaitez).
+2. Sur [render.com](https://render.com), choisissez **New + → Blueprint** et sélectionnez le dépôt.
+3. Renseignez **`GEMINI_API_KEY`** et **`ADA_ACCESS_PASSCODE`** (mot de passe de votre choix). Laissez `ADA_ALLOWED_ORIGINS` vide sauf si vous ajoutez un domaine externe.
+4. Sur le forfait gratuit, Render met le service en veille après 15 minutes d'inactivité (réveil ~45 s au premier accès).
 
----
-
-## Sécurité
-
-- Le fichier `.gitignore` exclut automatiquement `.env*` (tout en conservant `.env.example`). **Ne commitez jamais votre clé API.**
-- `GEMINI_API_KEY` est lue **uniquement** dans le code serveur (`server.ts` / `src/server/gemini.ts`) et n'est jamais exposée au navigateur.
-- Les actions destructives ou l'ajout de pièces détectées par caméra passent systématiquement par une **pop-up de validation humaine**.
+> **Pourquoi pas Vercel ?** Les fonctions serverless ne maintiennent pas de pont WebSocket persistant (`ws` sur `/api/live`).
 
 ---
 
-## Évolutions envisagées
+## Tests automatisés
 
-- Synchronisation multi-appareils optionnelle (authentification + base de données distante)
-- Support hors-ligne installable (PWA / Service Worker)
-- Mode d'hébergement hybride prêt à l'emploi (`VITE_API_URL` / `VITE_WS_URL` configurables pour séparer frontend Vercel et backend WebSocket)
-- Export technique avancé (nomenclatures PDF / CSV, intégration CAO)
+```bash
+npm test
+```
+
+Couvre actuellement **17 vérifications** :
+- `tests/matching.test.ts` : normalisation (accents, `10kΩ` ↔ `10k ohm`), correspondance de stock, déliage manuel `__NONE__`, exports Markdown.
+- `tests/memory.test.ts` : transparence des échanges omis, troncature, mémoire structurée active, salutations selon l'heure et contexte profil.
+- `tests/security.test.ts` : hachage `scrypt`, validation `Origin` / `ADA_ALLOWED_ORIGINS`, limitation de débit, tickets WebSocket à usage unique, plafonds de quota et révocation de session.
+
+---
+
+## Confidentialité et sécurité
+
+- `.gitignore` exclut `.env*` (tout en conservant `.env.example`). **Ne commitez jamais de secret.**
+- `GEMINI_API_KEY` et `ADA_ACCESS_PASSCODE` restent strictement côté serveur.
+- Le jeton de session Bearer vit **uniquement en mémoire JavaScript** (jamais dans `localStorage` ni `sessionStorage`).
+- Les actions sensibles et l'ajout de pièces ou notes durables passent par une **validation humaine explicite**.
 
 ---
 
 ## Licence
 
-Ce projet est distribué sous licence **MIT** (vous pouvez ajouter un fichier `LICENSE` dédié si vous publiez le dépôt publiquement).
+Distribué sous licence **MIT**.

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  Brain,
   Check,
   CheckCircle2,
   Lightbulb,
@@ -11,6 +12,8 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import type { MemoryCategory } from '../types/ada';
+import { MEMORY_CATEGORY_LABELS } from '../lib/storage';
 
 export type PendingValidation =
   | {
@@ -70,6 +73,13 @@ export type PendingValidation =
       source: 'voice' | 'ui';
       itemId: string;
       itemName: string;
+    }
+  | {
+      id: string;
+      kind: 'save_memory';
+      source: 'voice' | 'ui';
+      category: MemoryCategory;
+      text: string;
     };
 
 export type ValidationConfirmPayload = PendingValidation;
@@ -118,6 +128,12 @@ export function AdaValidationPopup({
   const [draftLocation, setDraftLocation] = useState(
     validation.kind === 'inventory_add' ? validation.location : '',
   );
+  const [draftMemoryText, setDraftMemoryText] = useState(
+    validation.kind === 'save_memory' ? validation.text : '',
+  );
+  const [draftMemoryCategory, setDraftMemoryCategory] = useState<MemoryCategory>(
+    validation.kind === 'save_memory' ? validation.category : 'decision',
+  );
   const [lockState, setLockState] = useState<'pending' | 'confirmed'>('pending');
 
   useEffect(() => {
@@ -134,6 +150,10 @@ export function AdaValidationPopup({
       setDraftQty(Math.max(1, validation.quantity));
       setDraftLocation(validation.location);
       setDraftNote(validation.note);
+    }
+    if (validation.kind === 'save_memory') {
+      setDraftMemoryText(validation.text);
+      setDraftMemoryCategory(validation.category);
     }
   }, [validation, categories]);
 
@@ -180,6 +200,7 @@ export function AdaValidationPopup({
     if (validation.kind === 'revise_project') return draftInstruction.trim().length >= 3;
     if (validation.kind === 'add_idea') return draftTitle.trim().length >= 1;
     if (validation.kind === 'inventory_add') return draftName.trim().length >= 1 && draftQty >= 1;
+    if (validation.kind === 'save_memory') return draftMemoryText.trim().length >= 3;
     return true;
   })();
 
@@ -202,6 +223,12 @@ export function AdaValidationPopup({
         quantity: Math.max(1, Math.round(draftQty) || 1),
         location: draftLocation.trim(),
         note: draftNote.trim(),
+      };
+    } else if (validation.kind === 'save_memory') {
+      payload = {
+        ...validation,
+        category: draftMemoryCategory,
+        text: draftMemoryText.trim(),
       };
     }
 
@@ -226,7 +253,7 @@ export function AdaValidationPopup({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canConfirm, draftIdea, draftInstruction, draftTitle, draftNote, draftName, draftCategory, draftQty, draftLocation]);
+  }, [canConfirm, draftIdea, draftInstruction, draftTitle, draftNote, draftName, draftCategory, draftQty, draftLocation, draftMemoryText, draftMemoryCategory]);
 
   const headerInfo = (() => {
     switch (validation.kind) {
@@ -278,6 +305,13 @@ export function AdaValidationPopup({
           subtitle: 'Vous pourrez toujours annuler immédiatement après.',
           icon: <Trash2 className="h-4 w-4" aria-hidden="true" />,
           cta: 'Retirer',
+        };
+      case 'save_memory':
+        return {
+          title: 'Mémoriser durablement',
+          subtitle: 'Cet élément sera transmis à Astra à chaque nouvelle session.',
+          icon: <Brain className="h-4 w-4" aria-hidden="true" />,
+          cta: 'Enregistrer',
         };
     }
   })();
@@ -577,6 +611,38 @@ export function AdaValidationPopup({
             {validation.kind === 'delete_inventory' ? (
               <div className="rounded-xl border border-[#F87171]/35 bg-[#2C0B0E]/65 px-3.5 py-3 text-sm text-[#FEE2E2]">
                 La pièce <span className="font-semibold text-white">« {validation.itemName} »</span> sera retirée de votre inventaire local.
+              </div>
+            ) : null}
+
+            {validation.kind === 'save_memory' ? (
+              <div className="space-y-3">
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[#99F6E4]/80">
+                    Catégorie
+                  </label>
+                  <select
+                    value={draftMemoryCategory}
+                    onChange={(e) => setDraftMemoryCategory(e.target.value as MemoryCategory)}
+                    className="h-10 w-full rounded-lg border border-[#2DD4BF]/35 bg-[#020C10]/85 px-2.5 text-base text-[#ECFEFF] focus:border-[#5EEAD4] focus:outline-none sm:h-9 sm:text-xs"
+                  >
+                    {(Object.keys(MEMORY_CATEGORY_LABELS) as MemoryCategory[]).map((cat) => (
+                      <option key={cat} value={cat}>
+                        {MEMORY_CATEGORY_LABELS[cat]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[#99F6E4]/80">
+                    Information à retenir
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={draftMemoryText}
+                    onChange={(e) => setDraftMemoryText(e.target.value)}
+                    className="w-full rounded-lg border border-[#2DD4BF]/35 bg-[#020C10]/85 px-3 py-2 text-base text-[#ECFEFF] focus:border-[#5EEAD4] focus:outline-none sm:text-sm"
+                  />
+                </div>
               </div>
             ) : null}
           </div>

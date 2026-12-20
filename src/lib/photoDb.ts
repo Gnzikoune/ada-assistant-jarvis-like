@@ -104,6 +104,54 @@ export async function clearAllPhotos(): Promise<void> {
   }
 }
 
+export async function getAllPhotosMap(): Promise<Record<string, string>> {
+  const db = await openPhotoDb();
+  try {
+    const result = await new Promise<Record<string, string>>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const store = tx.objectStore(STORE_NAME);
+      const map: Record<string, string> = {};
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          if (typeof cursor.key === 'string' && typeof cursor.value === 'string') {
+            map[cursor.key] = cursor.value;
+          }
+          cursor.continue();
+        } else {
+          resolve(map);
+        }
+      };
+      req.onerror = () => reject(req.error ?? new Error('Erreur de lecture des photos locales.'));
+    });
+    return result;
+  } finally {
+    db.close();
+  }
+}
+
+export async function replaceAllPhotos(photos: Record<string, string>): Promise<void> {
+  const db = await openPhotoDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      store.clear();
+      for (const [id, dataUrl] of Object.entries(photos)) {
+        if (id && typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) {
+          store.put(dataUrl, id);
+        }
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('Erreur de restauration des photos.'));
+      tx.onabort = () => reject(tx.error ?? new Error('Restauration des photos interrompue.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
 /**
  * Redimensionne et compresse une image côté client (max 1280px, JPEG 0.82)
  * afin d'économiser la bande passante, les quotas API et le stockage local.

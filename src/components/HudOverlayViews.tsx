@@ -1,16 +1,21 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Brain,
   Camera,
   Check,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   FileCode2,
   FileText,
   History,
   Image as ImageIcon,
   Lightbulb,
   Loader2,
+  Lock,
+  Mic,
   Minus,
   PackagePlus,
   Pencil,
@@ -19,23 +24,39 @@ import {
   RotateCcw,
   Save,
   Search,
+  ShieldCheck,
   Trash2,
   Upload,
+  UserRound,
   Video,
   Wand2,
   X,
 } from 'lucide-react';
 import type {
   AdaWorkspaceData,
+  AudioProcessingSettings,
+  CivilityStyle,
   ComparisonRow,
+  ConversationMessage,
   InventoryItem,
+  MemoryCategory,
+  MemoryNote,
   ProjectIdea,
   ProjectPart,
   ProjectPhase,
   ProjectRecord,
   ProjectVersionSnapshot,
   ShoppingListEntryState,
+  UserProfile,
+  AdaFaceReference,
+  AdaIdentitySettings,
 } from '../types/ada';
+import {
+  BUILTIN_FACE_REFERENCES,
+  getBuiltinFaceUrl,
+  isBuiltinFaceId,
+  MBIGOU_ADA_FACE_REFERENCE,
+} from '../lib/adaFace';
 import { apiReviseProjectPlan, ClientApiError } from '../lib/api';
 import {
   buildComparisonRows,
@@ -47,14 +68,15 @@ import {
 } from '../lib/matching';
 import { getPhoto, getPhotoStats } from '../lib/photoDb';
 import {
+  CIVILITY_STYLE_LABELS,
   createId,
   estimateLocalStorageBytes,
   formatBytes,
   formatDateFr,
   formatDateTimeFr,
+  getFrenchGreeting,
   validateImportedWorkspace,
 } from '../lib/storage';
-import { useEffect } from 'react';
 
 /* ─── PANNEAU PLAN ──────────────────────────────────────────────────────── */
 
@@ -289,7 +311,7 @@ export function PlanOverlay({ project, onUpdateProject }: PlanOverlayProps) {
                 void handleRevise();
               }
             }}
-            placeholder="Demander une modification à Ada (ex. « passe en alimentation USB »)…"
+            placeholder="Demander une modification à Astra (ex. « passe en alimentation USB »)…"
             className="h-9 flex-1 rounded border border-[#2DD4BF]/25 bg-[#020B0F] px-3 text-sm text-[#ECFEFF] placeholder:text-[#5EEAD4]/40 focus:border-[#2DD4BF] focus:outline-none"
           />
           <button
@@ -1222,11 +1244,42 @@ interface SettingsOverlayProps {
   videoEnabled: boolean;
   onSelectCamera: (deviceId: string) => void;
   onRefreshCameras: () => void;
+  audioDevices: Array<{ deviceId: string; label: string }>;
+  selectedMicId: string;
+  activeMicLabel: string;
+  audioSettings: AudioProcessingSettings;
+  onSelectMic: (deviceId: string) => void;
+  onRefreshMics: () => void;
+  onUpdateAudioSettings: (patch: Partial<AudioProcessingSettings>) => void;
+  quota?: {
+    date: string;
+    dailyUsed: number;
+    dailyLimit: number;
+    remaining: number;
+    liveSessionsToday: number;
+    errorsToday: number;
+    warning: boolean;
+  } | null;
+  authEnvManaged?: boolean;
+  onLockSession?: () => void;
   hasCustomLayout?: boolean;
   onResetLayout?: () => void;
-  conversationCount?: number;
+  conversation: ConversationMessage[];
   onClearConversation?: () => void;
-  onImport: (data: AdaWorkspaceData) => void;
+  memoryNotes: MemoryNote[];
+  onAddMemoryNote: (category: MemoryCategory, text: string) => void;
+  onUpdateMemoryNote: (id: string, patch: Partial<Pick<MemoryNote, 'text' | 'category' | 'active'>>) => void;
+  onDeleteMemoryNote: (id: string) => void;
+  contextPreview?: string;
+  userProfile: UserProfile;
+  onUpdateUserProfile: (patch: Partial<UserProfile>) => void;
+  adaIdentity: AdaIdentitySettings;
+  activeFaceUrl: string;
+  onUpdateAdaIdentity: (patch: Partial<AdaIdentitySettings>) => void;
+  onAssimilateAdaFace: (file: File) => Promise<{ ok: boolean; message: string }>;
+  onDeleteAdaFace: (id: string) => void;
+  onExportZip: () => Promise<string>;
+  onImportBackupFile: (file: File) => Promise<string>;
   onReset: () => Promise<void>;
 }
 
@@ -1238,42 +1291,708 @@ export function SettingsOverlay({
   videoEnabled,
   onSelectCamera,
   onRefreshCameras,
+  audioDevices,
+  selectedMicId,
+  activeMicLabel,
+  audioSettings,
+  onSelectMic,
+  onRefreshMics,
+  onUpdateAudioSettings,
+  quota,
+  authEnvManaged = false,
+  onLockSession,
   hasCustomLayout = false,
   onResetLayout,
-  conversationCount = 0,
+  conversation,
   onClearConversation,
-  onImport,
+  memoryNotes,
+  onAddMemoryNote,
+  onUpdateMemoryNote,
+  onDeleteMemoryNote,
+  contextPreview = '',
+  userProfile,
+  onUpdateUserProfile,
+  adaIdentity,
+  activeFaceUrl,
+  onUpdateAdaIdentity,
+  onAssimilateAdaFace,
+  onDeleteAdaFace,
+  onExportZip,
+  onImportBackupFile,
   onReset,
 }: SettingsOverlayProps) {
   const [photoStats, setPhotoStats] = useState({ count: 0, estimatedBytes: 0 });
   const [structBytes, setStructBytes] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [backupReport, setBackupReport] = useState<string | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [showContextPreview, setShowContextPreview] = useState(false);
+  const [newMemCat, setNewMemCat] = useState<MemoryCategory>('decision');
+  const [newMemText, setNewMemText] = useState('');
+  const [editingMemId, setEditingMemId] = useState<string | null>(null);
+  const [editingMemText, setEditingMemText] = useState('');
+  const [testingMic, setTestingMic] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
+  const [micTestError, setMicTestError] = useState<string | null>(null);
+  const micTestCleanupRef = useRef<(() => void) | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const faceFileRef = useRef<HTMLInputElement | null>(null);
+  const [faceBusy, setFaceBusy] = useState(false);
+  const [faceFeedback, setFaceFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [faceThumbs, setFaceThumbs] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    let active = true;
+    const loadThumbs = async () => {
+      const next: Record<string, string> = {};
+      for (const ref of adaIdentity.references) {
+        const url = await getPhoto(ref.photoId);
+        if (url && active) next[ref.id] = url;
+      }
+      if (active) setFaceThumbs(next);
+    };
+    void loadThumbs();
+    return () => {
+      active = false;
+    };
+  }, [adaIdentity.references]);
+
+  const handleFaceUpload = async (file: File | undefined) => {
+    if (!file) return;
+    setFaceBusy(true);
+    setFaceFeedback(null);
+    try {
+      const res = await onAssimilateAdaFace(file);
+      setFaceFeedback({ ok: res.ok, text: res.message });
+    } catch (err) {
+      setFaceFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Impossible d’analyser ce portrait.',
+      });
+    } finally {
+      setFaceBusy(false);
+      if (faceFileRef.current) faceFileRef.current.value = '';
+    }
+  };
+
+  const allFaceRefs: AdaFaceReference[] = [
+    ...BUILTIN_FACE_REFERENCES,
+    ...adaIdentity.references,
+  ];
+  const activeFaceRef =
+    allFaceRefs.find((r) => r.id === adaIdentity.activeFaceId) ?? MBIGOU_ADA_FACE_REFERENCE;
 
   useEffect(() => {
     setStructBytes(estimateLocalStorageBytes());
     void getPhotoStats().then(setPhotoStats);
-  }, [workspace]);
+  }, [workspace, conversation, memoryNotes]);
 
   useEffect(() => {
     onRefreshCameras();
-  }, [onRefreshCameras]);
+    onRefreshMics();
+  }, [onRefreshCameras, onRefreshMics]);
+
+  useEffect(() => {
+    return () => {
+      micTestCleanupRef.current?.();
+    };
+  }, []);
+
+  const stopMicTest = () => {
+    micTestCleanupRef.current?.();
+    micTestCleanupRef.current = null;
+    setTestingMic(false);
+    setMicLevel(0);
+  };
+
+  const toggleMicTest = async () => {
+    if (testingMic) {
+      stopMicTest();
+      return;
+    }
+    setMicTestError(null);
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setMicTestError('Test micro indisponible dans ce navigateur.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          ...(selectedMicId ? { deviceId: { exact: selectedMicId } } : {}),
+          echoCancellation: audioSettings.echoCancellation,
+          noiseSuppression: audioSettings.noiseSuppression,
+          autoGainControl: audioSettings.autoGainControl,
+        },
+      });
+      const AudioCtxCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtxCtor();
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      src.connect(analyser);
+      const buf = new Uint8Array(analyser.frequencyBinCount);
+      let raf = 0;
+
+      const tick = () => {
+        analyser.getByteTimeDomainData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i += 1) {
+          const v = (buf[i] - 128) / 128;
+          sum += v * v;
+        }
+        const rms = Math.min(100, Math.round(Math.sqrt(sum / buf.length) * 320));
+        setMicLevel(rms);
+        raf = window.requestAnimationFrame(tick);
+      };
+      raf = window.requestAnimationFrame(tick);
+      setTestingMic(true);
+      onRefreshMics();
+
+      micTestCleanupRef.current = () => {
+        window.cancelAnimationFrame(raf);
+        src.disconnect();
+        void ctx.close().catch(() => {});
+        for (const t of stream.getTracks()) t.stop();
+      };
+    } catch {
+      setMicTestError('Impossible d’accéder au microphone sélectionné. Vérifiez les permissions.');
+    }
+  };
 
   const handleFile = async (file: File | undefined) => {
     if (!file) return;
     setError(null);
+    setBackupReport(null);
+    setBackupBusy(true);
     try {
-      const text = await file.text();
-      const validated = validateImportedWorkspace(JSON.parse(text));
-      onImport(validated);
+      const report = await onImportBackupFile(file);
+      setBackupReport(report);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Fichier JSON invalide.');
+      setError(err instanceof Error ? err.message : 'Archive de sauvegarde invalide.');
+    } finally {
+      setBackupBusy(false);
+      if (fileRef.current) fileRef.current.value = '';
     }
   };
 
+  const handleExportZipClick = async () => {
+    setError(null);
+    setBackupReport(null);
+    setBackupBusy(true);
+    try {
+      const report = await onExportZip();
+      setBackupReport(report);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Échec de création de l’archive ZIP.');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const memoryCategories: Array<{ id: MemoryCategory; label: string }> = [
+    { id: 'decision', label: 'Décision' },
+    { id: 'preference', label: 'Préférence' },
+    { id: 'contrainte', label: 'Contrainte' },
+    { id: 'priorite', label: 'Priorité' },
+    { id: 'rappel', label: 'À ne pas oublier' },
+  ];
+
+  const getMemoryLabel = (cat: MemoryCategory) =>
+    memoryCategories.find((c) => c.id === cat)?.label ?? cat;
+
+  const activeMemoryCount = memoryNotes.filter((n) => n.active).length;
+
   return (
     <div className="space-y-6">
+      {/* Identité & civilités d'Ada */}
+      <section className="space-y-3 rounded-lg border border-[#5EEAD4]/30 bg-[#05202A]/75 p-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-semibold text-[#CCFBF1]">
+              <UserRound className="h-4 w-4 text-[#5EEAD4]" aria-hidden="true" />
+              Votre identité &amp; civilités
+            </h2>
+            <p className="mt-0.5 text-xs text-[#99F6E4]/75">
+              Astra utilise ces informations pour vous reconnaître et adapter naturellement ses salutations et son ton.
+            </p>
+          </div>
+          <span className="rounded border border-[#5EEAD4]/30 bg-[#021218]/80 px-2.5 py-1 font-mono text-[11px] text-[#99F6E4]">
+            « {getFrenchGreeting(userProfile)} »
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label
+              htmlFor="ada-profile-name"
+              className="mb-1 block text-[11px] font-medium text-[#99F6E4]/85"
+            >
+              Prénom ou nom
+            </label>
+            <input
+              id="ada-profile-name"
+              type="text"
+              value={userProfile.displayName}
+              onChange={(e) => onUpdateUserProfile({ displayName: e.target.value })}
+              placeholder="Ex. : Gabriel"
+              maxLength={60}
+              className="h-10 w-full rounded border border-[#2DD4BF]/35 bg-[#020C10]/85 px-3 text-base text-[#ECFEFF] placeholder:text-[#5EEAD4]/35 focus:border-[#5EEAD4] focus:outline-none sm:h-9 sm:text-xs"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="ada-profile-salutation"
+              className="mb-1 block text-[11px] font-medium text-[#99F6E4]/85"
+            >
+              Formule d’adresse
+            </label>
+            <input
+              id="ada-profile-salutation"
+              type="text"
+              value={userProfile.salutation}
+              onChange={(e) => onUpdateUserProfile({ salutation: e.target.value })}
+              placeholder="Ex. : Monsieur, Madame, Chef…"
+              maxLength={40}
+              className="h-10 w-full rounded border border-[#2DD4BF]/35 bg-[#020C10]/85 px-3 text-base text-[#ECFEFF] placeholder:text-[#5EEAD4]/35 focus:border-[#5EEAD4] focus:outline-none sm:h-9 sm:text-xs"
+            />
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {['Monsieur', 'Madame', 'Chef', 'Prénom seul'].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => onUpdateUserProfile({ salutation: preset })}
+                  className={`rounded border px-2 py-0.5 text-[11px] transition-colors ${
+                    userProfile.salutation.toLowerCase() === preset.toLowerCase()
+                      ? 'border-[#5EEAD4] bg-[#0D9488]/60 text-white'
+                      : 'border-white/12 bg-white/5 text-[#CCFBF1]/80 hover:border-[#5EEAD4]/50'
+                  }`}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-medium text-[#99F6E4]/85">Registre relationnel</p>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            {(Object.keys(CIVILITY_STYLE_LABELS) as CivilityStyle[]).map((styleKey) => {
+              const info = CIVILITY_STYLE_LABELS[styleKey];
+              const selected = userProfile.civilityStyle === styleKey;
+              return (
+                <button
+                  key={styleKey}
+                  type="button"
+                  onClick={() => onUpdateUserProfile({ civilityStyle: styleKey })}
+                  className={`rounded-lg border p-2.5 text-left transition-colors ${
+                    selected
+                      ? 'border-[#5EEAD4] bg-[#0D9488]/40 text-[#F0FDFA]'
+                      : 'border-white/12 bg-[#020C10]/60 text-[#CCFBF1]/80 hover:border-[#5EEAD4]/45'
+                  }`}
+                >
+                  <p className="text-xs font-semibold">{info.label}</p>
+                  <p className="mt-0.5 text-[11px] leading-snug text-[#99F6E4]/70">
+                    {info.description}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* Visage & réseau neuronal d'Ada */}
+      <section className="space-y-4 rounded-lg border border-[#EAB350]/30 bg-[#051B22]/80 p-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-full border border-[#EAB350]/60 bg-[#02060A] shadow-[0_0_24px_rgba(45,212,191,0.22)]">
+              <img
+                src={activeFaceUrl}
+                alt={activeFaceRef.label}
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-cover object-top"
+              />
+            </div>
+            <div>
+              <h2 className="flex items-center gap-2 text-base font-semibold text-[#FDE68A]">
+                <Wand2 className="h-4 w-4 text-[#EAB350]" aria-hidden="true" />
+                Visage &amp; réseau neuronal d’Astra
+              </h2>
+              <p className="mt-0.5 text-xs text-[#99F6E4]/75">
+                Confiez des images du visage d’Astra : elle les identifie, en extrait la lumière et s’en imprègne dans son noyau central.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              ref={faceFileRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={(e) => void handleFaceUpload(e.target.files?.[0])}
+            />
+            <button
+              type="button"
+              disabled={faceBusy}
+              onClick={() => faceFileRef.current?.click()}
+              className="inline-flex h-9 items-center gap-1.5 rounded border border-[#EAB350]/55 bg-[#EAB350]/15 px-3 text-xs font-medium text-[#FEF3C7] transition-colors hover:bg-[#EAB350]/25 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {faceBusy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {faceBusy ? 'Assimilation…' : 'Importer un visage'}
+            </button>
+          </div>
+        </div>
+
+        {faceFeedback ? (
+          <div
+            className={`rounded border px-3 py-2 text-xs ${
+              faceFeedback.ok
+                ? 'border-[#34D399]/40 bg-[#064E3B]/35 text-[#D1FAE5]'
+                : 'border-[#FBBF24]/45 bg-[#78350F]/35 text-[#FEF3C7]'
+            }`}
+          >
+            {faceFeedback.text}
+          </div>
+        ) : null}
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateAdaIdentity({ showFaceInCore: !adaIdentity.showFaceInCore })
+            }
+            className={`flex items-center justify-between rounded border px-3 py-2 text-left text-xs transition-colors ${
+              adaIdentity.showFaceInCore
+                ? 'border-[#5EEAD4]/60 bg-[#0D9488]/30 text-[#ECFEFF]'
+                : 'border-white/12 bg-[#020C10]/60 text-[#99F6E4]/70'
+            }`}
+          >
+            <span>Afficher dans le noyau</span>
+            <span className="font-mono text-[10px] uppercase">
+              {adaIdentity.showFaceInCore ? 'ACTIF' : 'OFF'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateAdaIdentity({ assimilateColors: !adaIdentity.assimilateColors })
+            }
+            className={`flex items-center justify-between rounded border px-3 py-2 text-left text-xs transition-colors ${
+              adaIdentity.assimilateColors
+                ? 'border-[#EAB350]/60 bg-[#EAB350]/18 text-[#FEF3C7]'
+                : 'border-white/12 bg-[#020C10]/60 text-[#99F6E4]/70'
+            }`}
+          >
+            <span>Imprégner les couleurs</span>
+            <span className="font-mono text-[10px] uppercase">
+              {adaIdentity.assimilateColors ? 'ACTIF' : 'OFF'}
+            </span>
+          </button>
+
+          <label className="flex flex-col justify-center rounded border border-white/12 bg-[#020C10]/60 px-3 py-2 text-[11px] text-[#99F6E4]/85">
+            <span className="flex items-center justify-between">
+              <span>Intensité de présence</span>
+              <span className="font-mono text-[#FDE68A]">
+                {Math.round(adaIdentity.blendOpacity * 100)}%
+              </span>
+            </span>
+            <input
+              type="range"
+              min={0.25}
+              max={0.95}
+              step={0.05}
+              value={adaIdentity.blendOpacity}
+              onChange={(e) =>
+                onUpdateAdaIdentity({ blendOpacity: Number(e.target.value) })
+              }
+              className="mt-1.5 h-1.5 w-full cursor-pointer accent-[#EAB350]"
+            />
+          </label>
+        </div>
+
+        {/* Bibliothèque des visages enregistrés */}
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {allFaceRefs.map((ref) => {
+            const isSelected = ref.id === activeFaceRef.id;
+            const isBuiltin = isBuiltinFaceId(ref.id);
+            const thumbUrl = isBuiltin ? getBuiltinFaceUrl(ref.id) : faceThumbs[ref.id];
+            const crop = ref.crop;
+            return (
+              <div
+                key={ref.id}
+                className={`group flex items-start gap-2.5 rounded-lg border p-2.5 transition-colors ${
+                  isSelected
+                    ? 'border-[#EAB350]/75 bg-[#0A252E]/90'
+                    : 'border-white/12 bg-[#020C10]/65 hover:border-[#5EEAD4]/40'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onUpdateAdaIdentity({ activeFaceId: ref.id })}
+                  className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
+                >
+                  <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-full border border-white/20 bg-[#02060A]">
+                    {thumbUrl ? (
+                      crop ? (
+                        <img
+                          src={thumbUrl}
+                          alt={ref.label}
+                          referrerPolicy="no-referrer"
+                          className="absolute max-w-none"
+                          style={{
+                            width: `${(1 / crop.w) * 100}%`,
+                            height: `${(1 / crop.h) * 100}%`,
+                            left: `${-(crop.x / crop.w) * 100}%`,
+                            top: `${-(crop.y / crop.h) * 100}%`,
+                          }}
+                        />
+                      ) : (
+                        <img
+                          src={thumbUrl}
+                          alt={ref.label}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover object-top"
+                        />
+                      )
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-[#5EEAD4]/50">
+                        <ImageIcon className="h-4 w-4" aria-hidden="true" />
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <p className="truncate text-xs font-semibold text-[#ECFEFF]">
+                        {ref.label}
+                      </p>
+                      {isSelected ? (
+                        <Check className="h-3.5 w-3.5 shrink-0 text-[#EAB350]" aria-hidden="true" />
+                      ) : null}
+                    </div>
+                    {ref.description ? (
+                      <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-[#99F6E4]/70">
+                        {ref.description}
+                      </p>
+                    ) : null}
+                    <div className="mt-1.5 flex items-center gap-1.5">
+                      <span
+                        className="h-2.5 w-2.5 rounded-full border border-white/20"
+                        style={{ backgroundColor: `rgb(${ref.palette.primary})` }}
+                        title="Couleur principale assimilée"
+                      />
+                      <span
+                        className="h-2.5 w-2.5 rounded-full border border-white/20"
+                        style={{ backgroundColor: `rgb(${ref.palette.secondary})` }}
+                        title="Couleur secondaire assimilée"
+                      />
+                      <span
+                        className="h-2.5 w-2.5 rounded-full border border-white/20"
+                        style={{ backgroundColor: `rgb(${ref.palette.gold})` }}
+                        title="Accent lumineux assimilé"
+                      />
+                      {ref.traits && ref.traits.length > 0 ? (
+                        <span className="truncate text-[10px] text-[#FDE68A]/75">
+                          {ref.traits.slice(0, 2).join(' · ')}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                </button>
+                {!isBuiltin ? (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteAdaFace(ref.id)}
+                    aria-label={`Supprimer ${ref.label}`}
+                    title="Retirer ce portrait"
+                    className="rounded p-1 text-[#94A3B8] transition-colors hover:bg-red-500/20 hover:text-red-300"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Sécurité & Quota d'usage */}
+      <section className="space-y-3 rounded-lg border border-[#2DD4BF]/25 bg-[#041820]/75 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-semibold text-[#CCFBF1]">
+              <ShieldCheck className="h-4 w-4 text-[#5EEAD4]" aria-hidden="true" />
+              Sécurité et usage quotidien
+            </h2>
+            <p className="mt-0.5 text-xs text-[#99F6E4]/70">
+              {authEnvManaged
+                ? 'Accès protégé par ADA_ACCESS_PASSCODE (configuré côté serveur).'
+                : 'Accès protégé par votre code d’initialisation (définissez ADA_ACCESS_PASSCODE sur Render pour le conserver après redémarrage).'}
+            </p>
+          </div>
+          {onLockSession ? (
+            <button
+              type="button"
+              onClick={onLockSession}
+              className="inline-flex h-8 items-center gap-1.5 rounded border border-[#2DD4BF]/40 bg-white/5 px-3 text-xs font-medium text-[#CCFBF1] hover:bg-white/10"
+            >
+              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+              Verrouiller
+            </button>
+          ) : null}
+        </div>
+
+        {quota ? (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded border border-white/10 bg-[#020C10]/70 p-2.5">
+              <p className="text-[11px] text-[#99F6E4]/65">Appels du jour</p>
+              <p
+                className={`mt-0.5 font-mono text-base font-semibold tabular-nums ${
+                  quota.warning ? 'text-[#FDE68A]' : 'text-[#ECFEFF]'
+                }`}
+              >
+                {quota.dailyUsed} / {quota.dailyLimit}
+              </p>
+            </div>
+            <div className="rounded border border-white/10 bg-[#020C10]/70 p-2.5">
+              <p className="text-[11px] text-[#99F6E4]/65">Restants</p>
+              <p className="mt-0.5 font-mono text-base font-semibold text-[#5EEAD4] tabular-nums">
+                {quota.remaining}
+              </p>
+            </div>
+            <div className="rounded border border-white/10 bg-[#020C10]/70 p-2.5">
+              <p className="text-[11px] text-[#99F6E4]/65">Sessions Live</p>
+              <p className="mt-0.5 font-mono text-base font-semibold text-[#ECFEFF] tabular-nums">
+                {quota.liveSessionsToday}
+              </p>
+            </div>
+            <div className="rounded border border-white/10 bg-[#020C10]/70 p-2.5">
+              <p className="text-[11px] text-[#99F6E4]/65">Erreurs API</p>
+              <p className="mt-0.5 font-mono text-base font-semibold text-[#ECFEFF] tabular-nums">
+                {quota.errorsToday}
+              </p>
+            </div>
+          </div>
+        ) : null}
+      </section>
+
+      {/* Sélection du microphone & traitement audio (ex. BM-800 / carte V8) */}
+      <section className="space-y-3 rounded-lg border border-[#2DD4BF]/25 bg-[#041820]/75 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-semibold text-[#CCFBF1]">
+              <Mic className="h-4 w-4 text-[#5EEAD4]" aria-hidden="true" />
+              Microphone et traitement audio
+            </h2>
+            <p className="mt-0.5 text-xs text-[#99F6E4]/70">
+              Choisissez votre micro externe (ex. BM-800 / carte V8) et ajustez les filtres navigateur.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onRefreshMics}
+              className="inline-flex h-8 items-center gap-1.5 rounded border border-[#2DD4BF]/35 bg-white/5 px-2.5 text-xs text-[#CCFBF1] hover:bg-white/10"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              Actualiser
+            </button>
+            <button
+              type="button"
+              onClick={() => void toggleMicTest()}
+              className={`inline-flex h-8 items-center gap-1.5 rounded border px-3 text-xs font-medium ${
+                testingMic
+                  ? 'border-[#F59E0B]/60 bg-[#F59E0B]/20 text-[#FDE68A]'
+                  : 'border-[#2DD4BF]/45 bg-[#0D9488]/35 text-[#CCFBF1] hover:bg-[#0D9488]/55'
+              }`}
+            >
+              <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+              {testingMic ? 'Arrêter le test' : 'Tester le signal'}
+            </button>
+          </div>
+        </div>
+
+        <select
+          value={selectedMicId}
+          onChange={(e) => {
+            if (testingMic) stopMicTest();
+            onSelectMic(e.target.value);
+          }}
+          aria-label="Sélectionner le microphone par défaut"
+          className="h-10 w-full rounded border border-[#2DD4BF]/35 bg-[#020B0F] px-3 text-xs text-[#ECFEFF] focus:border-[#5EEAD4] focus:outline-none sm:text-sm"
+        >
+          <option value="">Automatique (micro par défaut du système)</option>
+          {audioDevices.map((dev) => (
+            <option key={dev.deviceId} value={dev.deviceId}>
+              {dev.label}
+            </option>
+          ))}
+        </select>
+
+        {testingMic ? (
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-[#99F6E4]/80">
+              <span>Niveau d’entrée en direct</span>
+              <span className="font-mono tabular-nums">{micLevel}%</span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+              <div
+                className={`h-full transition-all duration-75 ${
+                  micLevel > 82 ? 'bg-[#F87171]' : micLevel > 45 ? 'bg-[#34D399]' : 'bg-[#38BDF8]'
+                }`}
+                style={{ width: `${micLevel}%` }}
+              />
+            </div>
+          </div>
+        ) : null}
+
+        {micTestError ? (
+          <p className="text-xs text-[#FCA5A5]">{micTestError}</p>
+        ) : (
+          <p className="text-[11px] text-[#99F6E4]/70">
+            {activeMicLabel
+              ? `Entrée active : ${activeMicLabel}`
+              : `${audioDevices.length} microphone${audioDevices.length > 1 ? 's' : ''} détecté${audioDevices.length > 1 ? 's' : ''}.`}
+          </p>
+        )}
+
+        <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-3">
+          {(
+            [
+              { key: 'echoCancellation', label: 'Annulation d’écho' },
+              { key: 'noiseSuppression', label: 'Réduction du bruit' },
+              { key: 'autoGainControl', label: 'Gain automatique' },
+            ] as const
+          ).map((item) => (
+            <label
+              key={item.key}
+              className="flex cursor-pointer items-center justify-between rounded border border-white/10 bg-[#020C10]/65 px-3 py-2 text-xs text-[#CCFBF1]"
+            >
+              <span>{item.label}</span>
+              <input
+                type="checkbox"
+                checked={audioSettings[item.key]}
+                onChange={(e) => onUpdateAudioSettings({ [item.key]: e.target.checked })}
+                className="h-4 w-4 accent-[#2DD4BF]"
+              />
+            </label>
+          ))}
+        </div>
+        <p className="text-[11px] text-[#99F6E4]/60">
+          Astuce carte son externe (V8 / BM-800) : désactivez la réduction de bruit ou le gain automatique si le son paraît compressé.
+        </p>
+      </section>
+
       {/* Sélection de la caméra (PC / externe) */}
       <section className="space-y-3 rounded-lg border border-[#2DD4BF]/25 bg-[#041820]/75 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1283,7 +2002,7 @@ export function SettingsOverlay({
               Caméra par défaut
             </h2>
             <p className="mt-0.5 text-xs text-[#99F6E4]/70">
-              Choisissez la webcam utilisée automatiquement au démarrage d’Ada et pour le scan photo.
+              Choisissez la webcam utilisée automatiquement au démarrage d’Astra et pour le scan photo.
             </p>
           </div>
           <button
@@ -1342,133 +2061,293 @@ export function SettingsOverlay({
         </section>
       ) : null}
 
-      {/* Mémoire persistante des échanges avec Ada */}
+      {/* Mémoire structurée éditable */}
+      <section className="space-y-3 rounded-lg border border-[#2DD4BF]/25 bg-[#041820]/75 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-semibold text-[#CCFBF1]">
+              <Brain className="h-4 w-4 text-[#5EEAD4]" aria-hidden="true" />
+              Mémoire structurée validée
+            </h2>
+            <p className="mt-0.5 text-xs text-[#99F6E4]/70">
+              {activeMemoryCount} élément{activeMemoryCount > 1 ? 's' : ''} actif{activeMemoryCount > 1 ? 's' : ''} transmis à chaque session. Vous contrôlez exactement ce qu’Astra retient.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowContextPreview((v) => !v)}
+            className="inline-flex h-8 items-center gap-1.5 rounded border border-[#2DD4BF]/35 bg-white/5 px-2.5 text-xs text-[#CCFBF1] hover:bg-white/10"
+          >
+            {showContextPreview ? (
+              <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {showContextPreview ? 'Masquer le contexte' : 'Voir le contexte transmis'}
+          </button>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const cleaned = newMemText.trim();
+            if (cleaned.length < 3) return;
+            onAddMemoryNote(newMemCat, cleaned);
+            setNewMemText('');
+          }}
+          className="flex flex-col gap-2 sm:flex-row"
+        >
+          <select
+            value={newMemCat}
+            onChange={(e) => setNewMemCat(e.target.value as MemoryCategory)}
+            aria-label="Catégorie de note mémoire"
+            className="h-9 rounded border border-[#2DD4BF]/35 bg-[#020B0F] px-2.5 text-xs text-[#ECFEFF] focus:border-[#5EEAD4] focus:outline-none sm:w-40"
+          >
+            {memoryCategories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            value={newMemText}
+            onChange={(e) => setNewMemText(e.target.value)}
+            placeholder="Ex. : Budget max 60 €, alimentation USB 5V uniquement…"
+            className="h-9 flex-1 rounded border border-[#2DD4BF]/35 bg-[#020B0F] px-3 text-xs text-[#ECFEFF] placeholder:text-[#5EEAD4]/40 focus:border-[#5EEAD4] focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={newMemText.trim().length < 3}
+            className="inline-flex h-9 items-center justify-center gap-1.5 rounded border border-[#2DD4BF] bg-[#0D9488]/65 px-3 text-xs font-semibold text-[#CCFBF1] hover:bg-[#0D9488] disabled:opacity-45"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            Ajouter
+          </button>
+        </form>
+
+        {memoryNotes.length === 0 ? (
+          <p className="py-1 text-xs text-[#99F6E4]/60">
+            Aucune note durable pour le moment. Ajoutez vos décisions, contraintes, préférences ou priorités.
+          </p>
+        ) : (
+          <ul className="max-h-52 space-y-2 overflow-y-auto pr-1">
+            {memoryNotes.map((note) => (
+              <li
+                key={note.id}
+                className={`flex items-start justify-between gap-2 rounded border px-3 py-2 text-xs ${
+                  note.active
+                    ? 'border-[#2DD4BF]/30 bg-[#020C10]/70 text-[#ECFEFF]'
+                    : 'border-white/10 bg-[#020C10]/35 text-[#94A3B8]'
+                }`}
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={note.active}
+                      onChange={(e) => onUpdateMemoryNote(note.id, { active: e.target.checked })}
+                      aria-label={`Activer la note ${note.text}`}
+                      className="h-3.5 w-3.5 accent-[#2DD4BF]"
+                    />
+                    <span className="font-medium text-[#5EEAD4]">{getMemoryLabel(note.category)}</span>
+                  </div>
+                  {editingMemId === note.id ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={editingMemText}
+                        onChange={(e) => setEditingMemText(e.target.value)}
+                        className="h-7 flex-1 rounded border border-[#2DD4BF]/40 bg-[#020B0F] px-2 text-xs text-[#ECFEFF] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (editingMemText.trim().length >= 3) {
+                            onUpdateMemoryNote(note.id, { text: editingMemText.trim() });
+                          }
+                          setEditingMemId(null);
+                        }}
+                        className="rounded border border-[#2DD4BF]/50 bg-[#0D9488]/60 p-1 text-white"
+                        aria-label="Enregistrer"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="leading-relaxed">{note.text}</p>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingMemId(note.id);
+                      setEditingMemText(note.text);
+                    }}
+                    aria-label="Modifier la note"
+                    className="rounded p-1 text-[#99F6E4]/70 hover:bg-white/10 hover:text-white"
+                  >
+                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteMemoryNote(note.id)}
+                    aria-label="Supprimer la note"
+                    className="rounded p-1 text-[#94A3B8] hover:bg-white/10 hover:text-[#FCA5A5]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {showContextPreview ? (
+          <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded border border-[#2DD4BF]/25 bg-[#02090D] p-3 font-mono text-[11px] leading-relaxed text-[#CCFBF1]/85">
+            {contextPreview || 'Contexte vide.'}
+          </pre>
+        ) : null}
+      </section>
+
+      {/* Historique récent (libellé transparent et honnête) */}
       {onClearConversation ? (
         <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#2DD4BF]/25 bg-[#041820]/75 p-4">
           <div>
             <h2 className="flex items-center gap-2 text-sm font-semibold text-[#CCFBF1]">
               <History className="h-4 w-4 text-[#5EEAD4]" aria-hidden="true" />
-              Mémoire de conversation
+              Historique brut des échanges
             </h2>
             <p className="mt-0.5 text-xs text-[#99F6E4]/70">
-              {conversationCount === 0
-                ? 'Aucun échange mémorisé pour le moment. Ada conservera automatiquement le fil de vos discussions.'
-                : `${conversationCount} échange${conversationCount > 1 ? 's' : ''} mémorisé${conversationCount > 1 ? 's' : ''} sur cet appareil pour reprendre le fil même après reconnexion.`}
+              {conversation.length === 0
+                ? 'Aucun message stocké. Seuls les échanges récents (jusqu’à 28 messages / 4 800 caractères) sont transmis à chaque session.'
+                : `${conversation.length} message${conversation.length > 1 ? 's' : ''} localement (max 60). Seuls les échanges récents sont transmis à Astra, sans résumé automatique des messages plus anciens.`}
             </p>
           </div>
           <button
             type="button"
             onClick={onClearConversation}
-            disabled={conversationCount === 0}
+            disabled={conversation.length === 0}
             className="inline-flex h-8 items-center gap-1.5 rounded border border-[#F87171]/35 bg-white/5 px-3 text-xs font-medium text-[#FECACA] transition-colors hover:bg-[#2C0B0E]/60 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            Effacer la mémoire
+            Effacer l’historique
           </button>
         </section>
       ) : null}
 
+      {/* Sauvegarde complète ZIP (workspace + photos + conversation + mémoire + préférences) */}
       <div className="space-y-4">
         <div className="border-b border-[#2DD4BF]/20 pb-3">
-          <h2 className="text-lg font-semibold text-[#CCFBF1]">Sauvegarde locale</h2>
+          <h2 className="text-lg font-semibold text-[#CCFBF1]">Sauvegarde complète vérifiée</h2>
           <p className="text-xs text-[#99F6E4]/70">
-            Données privées conservées uniquement sur cet appareil.
+            L’archive ZIP inclut vos projets, l’inventaire, toutes les photos IndexedDB, la conversation, la mémoire structurée et vos préférences avec contrôle d’intégrité SHA-256.
           </p>
         </div>
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="rounded-lg border border-white/10 bg-[#041820]/75 p-3">
-          <p className="text-[11px] text-[#99F6E4]/65">Projets</p>
-          <p className="mt-1 font-mono text-xl font-semibold text-[#ECFEFF] tabular-nums">
-            {workspace.projects.length}
-          </p>
-        </div>
-        <div className="rounded-lg border border-white/10 bg-[#041820]/75 p-3">
-          <p className="text-[11px] text-[#99F6E4]/65">Inventaire</p>
-          <p className="mt-1 font-mono text-xl font-semibold text-[#ECFEFF] tabular-nums">
-            {workspace.inventory.length}
-          </p>
-        </div>
-        <div className="rounded-lg border border-white/10 bg-[#041820]/75 p-3">
-          <p className="text-[11px] text-[#99F6E4]/65">Photos locales</p>
-          <p className="mt-1 font-mono text-xl font-semibold text-[#ECFEFF] tabular-nums">
-            {photoStats.count}
-          </p>
-        </div>
-        <div className="rounded-lg border border-white/10 bg-[#041820]/75 p-3">
-          <p className="text-[11px] text-[#99F6E4]/65">Stockage</p>
-          <p className="mt-1 font-mono text-sm font-semibold text-[#ECFEFF] tabular-nums">
-            {formatBytes(structBytes + photoStats.estimatedBytes)}
-          </p>
-        </div>
-      </div>
-
-      {error ? (
-        <p className="rounded border border-[#F87171]/40 bg-[#2C0B0E]/70 px-3 py-2 text-xs text-[#FECACA]">
-          {error}
-        </p>
-      ) : null}
-
-      <div className="flex flex-wrap items-center gap-3">
-        <button
-          type="button"
-          onClick={() =>
-            triggerFileDownload(
-              JSON.stringify({ ...workspace, exportedAt: new Date().toISOString() }, null, 2),
-              `ada-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`,
-              'application/json;charset=utf-8',
-            )
-          }
-          className="inline-flex h-9 items-center gap-1.5 rounded border border-[#2DD4BF] bg-[#0D9488]/65 px-4 text-xs font-semibold text-[#CCFBF1] hover:bg-[#0D9488]"
-        >
-          <Download className="h-3.5 w-3.5" /> Exporter JSON complet
-        </button>
-
-        <input
-          ref={fileRef}
-          type="file"
-          accept="application/json,.json"
-          className="sr-only"
-          onChange={(e) => void handleFile(e.target.files?.[0])}
-        />
-        <button
-          type="button"
-          onClick={() => fileRef.current?.click()}
-          className="inline-flex h-9 items-center gap-1.5 rounded border border-white/15 bg-white/5 px-4 text-xs text-[#E2E8F0] hover:bg-white/10"
-        >
-          <Upload className="h-3.5 w-3.5" /> Importer JSON
-        </button>
-
-        {confirmReset ? (
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={async () => {
-                await onReset();
-                setConfirmReset(false);
-              }}
-              className="h-9 rounded bg-[#DC2626] px-3 text-xs font-medium text-white hover:bg-[#B91C1C]"
-            >
-              Confirmer la suppression
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmReset(false)}
-              className="h-9 rounded border border-white/15 px-3 text-xs text-[#CBD5E1]"
-            >
-              Annuler
-            </button>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="rounded-lg border border-white/10 bg-[#041820]/75 p-3">
+            <p className="text-[11px] text-[#99F6E4]/65">Projets</p>
+            <p className="mt-1 font-mono text-xl font-semibold text-[#ECFEFF] tabular-nums">
+              {workspace.projects.length}
+            </p>
           </div>
-        ) : (
+          <div className="rounded-lg border border-white/10 bg-[#041820]/75 p-3">
+            <p className="text-[11px] text-[#99F6E4]/65">Inventaire</p>
+            <p className="mt-1 font-mono text-xl font-semibold text-[#ECFEFF] tabular-nums">
+              {workspace.inventory.length}
+            </p>
+          </div>
+          <div className="rounded-lg border border-white/10 bg-[#041820]/75 p-3">
+            <p className="text-[11px] text-[#99F6E4]/65">Photos locales</p>
+            <p className="mt-1 font-mono text-xl font-semibold text-[#ECFEFF] tabular-nums">
+              {photoStats.count}
+            </p>
+          </div>
+          <div className="rounded-lg border border-white/10 bg-[#041820]/75 p-3">
+            <p className="text-[11px] text-[#99F6E4]/65">Stockage</p>
+            <p className="mt-1 font-mono text-sm font-semibold text-[#ECFEFF] tabular-nums">
+              {formatBytes(structBytes + photoStats.estimatedBytes)}
+            </p>
+          </div>
+        </div>
+
+        {error ? (
+          <p className="rounded border border-[#F87171]/40 bg-[#2C0B0E]/70 px-3 py-2 text-xs text-[#FECACA]">
+            {error}
+          </p>
+        ) : null}
+
+        {backupReport ? (
+          <p className="rounded border border-[#34D399]/40 bg-[#062C22]/75 px-3 py-2 text-xs text-[#A7F3D0]">
+            {backupReport}
+          </p>
+        ) : null}
+
+        <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
-            onClick={() => setConfirmReset(true)}
-            className="inline-flex h-9 items-center gap-1.5 rounded border border-[#F87171]/35 px-3 text-xs text-[#FCA5A5] hover:bg-[#2C0B0E]/60"
+            disabled={backupBusy}
+            onClick={() => void handleExportZipClick()}
+            className="inline-flex h-9 items-center gap-1.5 rounded border border-[#2DD4BF] bg-[#0D9488]/65 px-4 text-xs font-semibold text-[#CCFBF1] hover:bg-[#0D9488] disabled:opacity-50"
           >
-            <Trash2 className="h-3.5 w-3.5" /> Réinitialiser
+            {backupBusy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            Exporter sauvegarde complète (.zip)
           </button>
-        )}
-      </div>
+
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".zip,application/zip,application/json,.json"
+            className="sr-only"
+            onChange={(e) => void handleFile(e.target.files?.[0])}
+          />
+          <button
+            type="button"
+            disabled={backupBusy}
+            onClick={() => fileRef.current?.click()}
+            className="inline-flex h-9 items-center gap-1.5 rounded border border-white/15 bg-white/5 px-4 text-xs text-[#E2E8F0] hover:bg-white/10 disabled:opacity-50"
+          >
+            <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+            Importer (.zip ou .json)
+          </button>
+
+          {confirmReset ? (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  await onReset();
+                  setConfirmReset(false);
+                }}
+                className="h-9 rounded bg-[#DC2626] px-3 text-xs font-medium text-white hover:bg-[#B91C1C]"
+              >
+                Confirmer la suppression
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmReset(false)}
+                className="h-9 rounded border border-white/15 px-3 text-xs text-[#CBD5E1]"
+              >
+                Annuler
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmReset(true)}
+              className="inline-flex h-9 items-center gap-1.5 rounded border border-[#F87171]/35 px-3 text-xs text-[#FCA5A5] hover:bg-[#2C0B0E]/60"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              Réinitialiser
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

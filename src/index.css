@@ -68,13 +68,14 @@
   );
 }
 
-/* Fond nid d'abeilles hexagonal lumineux au centre */
+/* Fond afrofuturiste obsidienne, or royal et sarcelle vibranium */
 .ada-hex-bg {
-  background-color: #03090e;
+  background-color: #03070b;
   background-image:
-    radial-gradient(circle at 50% 48%, rgba(45, 212, 191, 0.22) 0%, rgba(13, 148, 136, 0.08) 26%, rgba(3, 9, 14, 0) 58%),
-    radial-gradient(circle at 20% 72%, rgba(99, 102, 241, 0.12) 0%, transparent 40%),
-    radial-gradient(circle at 82% 52%, rgba(6, 182, 212, 0.12) 0%, transparent 42%);
+    radial-gradient(circle at 50% 48%, rgba(45, 212, 191, 0.18) 0%, rgba(217, 155, 58, 0.08) 28%, rgba(3, 9, 14, 0) 60%),
+    radial-gradient(circle at 18% 76%, rgba(217, 119, 6, 0.12) 0%, rgba(120, 53, 15, 0.04) 36%, transparent 66%),
+    radial-gradient(circle at 84% 24%, rgba(234, 179, 8, 0.1) 0%, rgba(6, 78, 92, 0.08) 38%, transparent 68%),
+    radial-gradient(circle at 80% 78%, rgba(6, 182, 212, 0.11) 0%, transparent 45%);
 }
 
 /* Scrollbar discrète adaptée au HUD */
@@ -278,6 +279,14 @@
 
   .ada-spin-slow {
     animation: ada-spin-slow 24s linear infinite;
+  }
+
+  .ada-spin-afro-cw {
+    animation: ada-spin-slow 72s linear infinite;
+  }
+
+  .ada-spin-afro-ccw {
+    animation: ada-spin-slow 96s linear infinite reverse;
   }
 
   .ada-ring-ping {

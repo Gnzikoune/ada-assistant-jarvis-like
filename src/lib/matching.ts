@@ -43,8 +43,10 @@ export function normalizeText(input: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9ωΩ]+/g, ' ')
-    .replace(/ω/g, 'ohm')
+    .replace(/ω/g, ' ohm ')
     .replace(/\bohms\b/g, 'ohm')
+    .replace(/(\d[kmg]?)ohm\b/g, '$1 ohm')
+    .replace(/\s+/g, ' ')
     .trim();
 }
 

@@ -119,17 +119,51 @@ function buildAuthHeaders(includeJson = true): Record<string, string> {
 
 async function requestJson<T>(
   url: string,
-  options: { method?: 'GET' | 'POST'; body?: unknown; signal?: AbortSignal; notifyUnauthorized?: boolean },
+  options: {
+    method?: 'GET' | 'POST';
+    body?: unknown;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    notifyUnauthorized?: boolean;
+  },
 ): Promise<T> {
   let response: Response;
+  let timedOut = false;
+  const controller = options.timeoutMs ? new AbortController() : null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  let onExternalAbort: (() => void) | null = null;
+
+  if (controller && options.timeoutMs) {
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, options.timeoutMs);
+
+    if (options.signal) {
+      if (options.signal.aborted) {
+        controller.abort();
+      } else {
+        onExternalAbort = () => controller.abort();
+        options.signal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+  }
+
   try {
     response = await fetch(url, {
       method: options.method ?? 'POST',
       headers: buildAuthHeaders(options.method !== 'GET'),
       body: options.method === 'GET' ? undefined : JSON.stringify(options.body ?? {}),
-      signal: options.signal,
+      signal: controller ? controller.signal : options.signal,
     });
   } catch (err) {
+    if (timedOut) {
+      throw new ClientApiError(
+        'Le serveur a mis trop de temps à répondre sur le réseau mobile. Vérifiez votre signal et réessayez.',
+        'NETWORK_ERROR',
+        true,
+      );
+    }
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw new ClientApiError('Requête annulée.', 'NETWORK_ERROR', true);
     }
@@ -138,6 +172,13 @@ async function requestJson<T>(
       'NETWORK_ERROR',
       true,
     );
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
+    if (onExternalAbort && options.signal) {
+      options.signal.removeEventListener('abort', onExternalAbort);
+    }
   }
 
   let data: unknown = null;
@@ -206,6 +247,7 @@ export function apiRequestLiveToken(signal?: AbortSignal): Promise<LiveTokenResp
   return requestJson<LiveTokenResponse>('/api/live/token', {
     body: {},
     signal,
+    timeoutMs: 25_000,
   });
 }
 

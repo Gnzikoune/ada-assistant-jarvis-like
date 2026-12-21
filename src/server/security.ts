@@ -19,7 +19,7 @@ export interface QuotaSnapshot {
 
 const SCRYPT_KEYLEN = 64;
 const DEFAULT_SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 h
-const DEFAULT_WS_TICKET_TTL_MS = 45 * 1000; // 45 s
+const DEFAULT_WS_TICKET_TTL_MS = 90 * 1000; // 90 s (marge mobile 4G/5G)
 
 export function hashPasscode(passcode: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -68,6 +68,10 @@ export function getHostFromHeader(value: string | string[] | undefined): string 
   return raw.split(',')[0].trim().toLowerCase();
 }
 
+function normalizeHostPort(host: string): string {
+  return host.replace(/:(80|443)$/, '');
+}
+
 export function isAllowedOrigin(
   originHeader: string | string[] | undefined,
   hostHeader: string | string[] | undefined,
@@ -91,7 +95,7 @@ export function isAllowedOrigin(
     return false;
   }
 
-  const originHost = parsedOrigin.host.toLowerCase();
+  const originHost = normalizeHostPort(parsedOrigin.host.toLowerCase());
   const originFull = `${parsedOrigin.protocol}//${originHost}`;
 
   // Liste explicite éventuelle via ADA_ALLOWED_ORIGINS (séparée par des virgules).
@@ -105,11 +109,12 @@ export function isAllowedOrigin(
     }
   }
 
-  const expectedHost = getHostFromHeader(forwardedHostHeader) || getHostFromHeader(hostHeader);
-  if (!expectedHost) {
+  const forwardedHost = normalizeHostPort(getHostFromHeader(forwardedHostHeader));
+  const directHost = normalizeHostPort(getHostFromHeader(hostHeader));
+  if (!forwardedHost && !directHost) {
     return false;
   }
-  return originHost === expectedHost;
+  return originHost === forwardedHost || originHost === directHost;
 }
 
 export function extractClientIp(

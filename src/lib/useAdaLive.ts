@@ -81,6 +81,48 @@ const VIDEO_FRAME_INTERVAL_MS = 1000;
 const VIDEO_MAX_WIDTH = 640;
 const MAX_WS_BUFFERED_BYTES = 256 * 1024;
 const MAX_RECONNECT_ATTEMPTS = 2;
+const READY_TIMEOUT_MS = 18_000;
+const WORKLET_TIMEOUT_MS = 4_500;
+
+function createAudioContextSafe(
+  AudioCtxCtor: typeof AudioContext,
+  preferredSampleRate: number,
+): AudioContext {
+  try {
+    return new AudioCtxCtor({ sampleRate: preferredSampleRate });
+  } catch {
+    return new AudioCtxCtor();
+  }
+}
+
+function loadWorkletWithTimeout(
+  worklet: AudioWorklet,
+  url: string,
+  timeoutMs: number,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('AudioWorklet timeout'));
+    }, timeoutMs);
+    worklet
+      .addModule(url)
+      .then(() => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        resolve();
+      })
+      .catch((err) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
 
 function downsampleFloat32(
   input: Float32Array,
@@ -253,6 +295,8 @@ export function useAdaLive({
   const lastStartWithVideoRef = useRef(true);
   const disconnectTimerRef = useRef<number | null>(null);
   const disconnectAfterAudioTimerRef = useRef<number | null>(null);
+  const readyTimeoutRef = useRef<number | null>(null);
+  const connectAttemptIdRef = useRef(0);
   const unlockAudioHandlerRef = useRef<(() => void) | null>(null);
   const startRef = useRef<((options?: { withVideo?: boolean; isReconnect?: boolean }) => Promise<void>) | null>(null);
 
@@ -533,10 +577,18 @@ export function useAdaLive({
     unlockAudioHandlerRef.current = null;
   }, []);
 
+  const clearReadyTimeout = useCallback(() => {
+    if (readyTimeoutRef.current !== null) {
+      window.clearTimeout(readyTimeoutRef.current);
+      readyTimeoutRef.current = null;
+    }
+  }, []);
+
   const teardownResources = useCallback(() => {
     flushTurnBuffers('both');
     readyRef.current = false;
     toolInFlightRef.current = 0;
+    clearReadyTimeout();
     clearDisconnectTimers();
     removeAudioUnlockListeners();
     stopVideoCapture();
@@ -619,11 +671,20 @@ export function useAdaLive({
     }
 
     energyRef.current = 0;
-  }, [clearDisconnectTimers, flushTurnBuffers, removeAudioUnlockListeners, stopPlaybackQueue, stopVideoCapture]);
+  }, [
+    clearDisconnectTimers,
+    clearReadyTimeout,
+    flushTurnBuffers,
+    removeAudioUnlockListeners,
+    stopPlaybackQueue,
+    stopVideoCapture,
+  ]);
 
   const stop = useCallback(() => {
     intentionalStopRef.current = true;
+    connectAttemptIdRef.current += 1;
     clearReconnectTimer();
+    clearReadyTimeout();
     reconnectCountRef.current = 0;
     setReconnectingAttempt(0);
     const wasVoice = disconnectFromVoiceRef.current;
@@ -637,7 +698,7 @@ export function useAdaLive({
       setDisconnectedByVoice(true);
     }
     setStatusSync('disconnected');
-  }, [clearReconnectTimer, setStatusSync, teardownResources]);
+  }, [clearReadyTimeout, clearReconnectTimer, setStatusSync, teardownResources]);
 
   const scheduleReconnect = useCallback(() => {
     if (intentionalStopRef.current || disconnectPendingRef.current) return;
@@ -806,7 +867,9 @@ export function useAdaLive({
       }
 
       intentionalStopRef.current = false;
+      const attemptId = ++connectAttemptIdRef.current;
       clearReconnectTimer();
+      clearReadyTimeout();
       if (!options?.isReconnect) {
         reconnectCountRef.current = 0;
         setReconnectingAttempt(0);
@@ -825,25 +888,41 @@ export function useAdaLive({
       turnJustResetOutputRef.current = false;
       setStatusSync('connecting');
 
-      // 1. Demande d'un jeton WebSocket éphémère à usage unique (vérifié côté serveur).
-      let wsTicket = '';
-      try {
-        const ticketRes = await apiRequestLiveToken();
-        wsTicket = ticketRes.token;
-        if (ticketRes.quota) {
-          onQuotaUpdateRef.current?.(ticketRes.quota);
-        }
-      } catch (err) {
-        const message =
-          err instanceof ClientApiError
-            ? err.message
-            : 'Impossible d’ouvrir une session vocale sécurisée.';
-        setError(message);
+      // 1. Créer et déverrouiller les AudioContext dans le geste utilisateur (critique sur mobile).
+      const AudioCtxCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+
+      if (!AudioCtxCtor) {
+        setError('Ce navigateur ne prend pas en charge l’audio temps réel.');
         setReconnectingAttempt(0);
         setStatusSync('error');
         return;
       }
 
+      let inputCtx: AudioContext;
+      let outputCtx: AudioContext;
+      try {
+        inputCtx = createAudioContextSafe(AudioCtxCtor, TARGET_INPUT_RATE);
+        outputCtx = createAudioContextSafe(AudioCtxCtor, OUTPUT_SAMPLE_RATE);
+        void Promise.all([
+          inputCtx.state === 'suspended' ? inputCtx.resume().catch(() => {}) : Promise.resolve(),
+          outputCtx.state === 'suspended' ? outputCtx.resume().catch(() => {}) : Promise.resolve(),
+        ]);
+      } catch {
+        setError('Impossible d’initialiser le moteur audio sur cet appareil.');
+        setReconnectingAttempt(0);
+        setStatusSync('error');
+        return;
+      }
+
+      const closeContextsEarly = () => {
+        void inputCtx.close().catch(() => {});
+        void outputCtx.close().catch(() => {});
+      };
+
+      // 2. Ouvrir le microphone (et la caméra éventuelle) AVANT de demander le ticket WS à usage unique,
+      // afin que le ticket n'expire jamais pendant la demande de permission mobile.
       const [micResult] = await Promise.all([
         openMicStream()
           .then((s) => ({ ok: true as const, stream: s }))
@@ -851,8 +930,18 @@ export function useAdaLive({
         options?.withVideo ? startVideoCapture() : Promise.resolve(false),
       ]);
 
+      if (attemptId !== connectAttemptIdRef.current || intentionalStopRef.current) {
+        if (micResult.ok) {
+          for (const track of micResult.stream.getTracks()) track.stop();
+        }
+        stopVideoCapture();
+        closeContextsEarly();
+        return;
+      }
+
       if (!micResult.ok) {
         stopVideoCapture();
+        closeContextsEarly();
         setError(formatMicError(micResult.err));
         setReconnectingAttempt(0);
         setStatusSync('error');
@@ -863,19 +952,39 @@ export function useAdaLive({
       setActiveMicLabel(micTrack?.label?.trim() ?? '');
       void refreshAudioDevices();
 
+      // 3. Demander le ticket WebSocket éphémère juste avant l'ouverture du socket.
+      let wsTicket = '';
       try {
-        const AudioCtxCtor =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const ticketRes = await apiRequestLiveToken();
+        wsTicket = ticketRes.token;
+        if (ticketRes.quota) {
+          onQuotaUpdateRef.current?.(ticketRes.quota);
+        }
+      } catch (err) {
+        for (const track of stream.getTracks()) track.stop();
+        stopVideoCapture();
+        closeContextsEarly();
+        if (attemptId !== connectAttemptIdRef.current || intentionalStopRef.current) {
+          return;
+        }
+        const message =
+          err instanceof ClientApiError
+            ? err.message
+            : 'Impossible d’ouvrir une session vocale sécurisée.';
+        setError(message);
+        setReconnectingAttempt(0);
+        setStatusSync('error');
+        return;
+      }
 
-        const inputCtx = new AudioCtxCtor({ sampleRate: TARGET_INPUT_RATE });
-        const outputCtx = new AudioCtxCtor({ sampleRate: OUTPUT_SAMPLE_RATE });
+      if (attemptId !== connectAttemptIdRef.current || intentionalStopRef.current) {
+        for (const track of stream.getTracks()) track.stop();
+        stopVideoCapture();
+        closeContextsEarly();
+        return;
+      }
 
-        void Promise.all([
-          inputCtx.state === 'suspended' ? inputCtx.resume().catch(() => {}) : Promise.resolve(),
-          outputCtx.state === 'suspended' ? outputCtx.resume().catch(() => {}) : Promise.resolve(),
-        ]);
-
+      try {
         if (inputCtx.state === 'suspended' || outputCtx.state === 'suspended') {
           const unlock = () => {
             void inputCtxRef.current?.resume().catch(() => {});
@@ -899,7 +1008,22 @@ export function useAdaLive({
         );
         wsRef.current = ws;
 
+        let openedOnce = false;
+        let erroredBeforeReady = false;
+
+        // Délai maximal pour éviter de rester bloqué sur « Connexion en cours » en données mobiles.
+        readyTimeoutRef.current = window.setTimeout(() => {
+          if (wsRef.current !== ws || readyRef.current || intentionalStopRef.current) return;
+          teardownResources();
+          setReconnectingAttempt(0);
+          setError(
+            'La connexion vocale a expiré sur le réseau mobile. Vérifiez votre signal et réessayez.',
+          );
+          setStatusSync('error');
+        }, READY_TIMEOUT_MS);
+
         ws.onopen = () => {
+          openedOnce = true;
           ws.send(
             JSON.stringify({
               type: 'start',
@@ -917,6 +1041,7 @@ export function useAdaLive({
           }
 
           if (msg.type === 'ready') {
+            clearReadyTimeout();
             readyRef.current = true;
             reconnectCountRef.current = 0;
             setReconnectingAttempt(0);
@@ -1072,12 +1197,26 @@ export function useAdaLive({
 
         ws.onerror = () => {
           if (wsRef.current !== ws || intentionalStopRef.current) return;
+          if (!readyRef.current) {
+            erroredBeforeReady = true;
+          }
           teardownResources();
+          if (erroredBeforeReady && reconnectCountRef.current >= 1) {
+            setReconnectingAttempt(0);
+            setError(
+              openedOnce
+                ? 'La liaison vocale temps réel s’est interrompue avant de démarrer. Réessayez ou passez en Wi-Fi.'
+                : 'Impossible d’ouvrir le flux vocal sécurisé sur votre réseau mobile. Réessayez ou vérifiez la connexion.',
+            );
+            setStatusSync('error');
+            return;
+          }
           scheduleReconnect();
         };
 
-        ws.onclose = () => {
+        ws.onclose = (ev) => {
           if (wsRef.current !== ws) return;
+          const wasReady = readyRef.current;
           teardownResources();
           if (intentionalStopRef.current || disconnectPendingRef.current) {
             if (statusRef.current !== 'error') {
@@ -1086,6 +1225,16 @@ export function useAdaLive({
             return;
           }
           if (statusRef.current !== 'error') {
+            if (!wasReady && reconnectCountRef.current >= 1) {
+              setReconnectingAttempt(0);
+              setError(
+                ev.code && ev.code !== 1000
+                  ? `La connexion vocale a été interrompue avant de démarrer (code ${ev.code}). Vérifiez votre réseau mobile et réessayez.`
+                  : 'La connexion vocale n’a pas pu s’établir sur votre réseau mobile. Réessayez dans un instant.',
+              );
+              setStatusSync('error');
+              return;
+            }
             scheduleReconnect();
           }
         };
@@ -1119,7 +1268,14 @@ export function useAdaLive({
         let captureNode: AudioNode | null = null;
         if (typeof AudioWorkletNode !== 'undefined' && inputCtx.audioWorklet) {
           try {
-            await inputCtx.audioWorklet.addModule('/audio-pcm-processor.js');
+            await loadWorkletWithTimeout(
+              inputCtx.audioWorklet,
+              '/audio-pcm-processor.js',
+              WORKLET_TIMEOUT_MS,
+            );
+            if (attemptId !== connectAttemptIdRef.current || intentionalStopRef.current) {
+              return;
+            }
             const worklet = new AudioWorkletNode(inputCtx, 'ada-pcm-capture');
             worklet.port.onmessage = (evt: MessageEvent<Float32Array>) => {
               if (evt.data instanceof Float32Array) {
@@ -1129,8 +1285,11 @@ export function useAdaLive({
             workletNodeRef.current = worklet;
             captureNode = worklet;
           } catch {
-            // Repli discret sur ScriptProcessorNode uniquement si AudioWorklet échoue.
+            // Repli discret sur ScriptProcessorNode si AudioWorklet échoue ou expire sur mobile.
           }
+        }
+        if (attemptId !== connectAttemptIdRef.current || intentionalStopRef.current) {
+          return;
         }
 
         if (!captureNode) {
@@ -1161,6 +1320,7 @@ export function useAdaLive({
     },
     [
       clearDisconnectTimers,
+      clearReadyTimeout,
       clearReconnectTimer,
       finishGracefulDisconnectSoon,
       flushTurnBuffers,

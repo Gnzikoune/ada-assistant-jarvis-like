@@ -476,11 +476,13 @@ async function startServer(): Promise<void> {
         IS_PROD,
       );
       if (!originOk) {
+        console.warn('[WS /api/live] rejected 403 origin mismatch');
         callback(false, 403, 'Origine non autorisée');
         return;
       }
 
       if (activeLiveSessionsCount >= MAX_CONCURRENT_LIVE_SESSIONS) {
+        console.warn('[WS /api/live] rejected 429 max concurrent sessions');
         callback(false, 429, 'Trop de sessions simultanées');
         return;
       }
@@ -495,6 +497,7 @@ async function startServer(): Promise<void> {
 
       const check = wsTickets.consume(token);
       if (!check.valid) {
+        console.warn('[WS /api/live] rejected 401 invalid/expired ticket');
         callback(false, 401, 'Jeton WebSocket invalide ou expiré');
         return;
       }
@@ -508,7 +511,35 @@ async function startServer(): Promise<void> {
     let sessionPromise: Promise<LiveSession> | null = null;
     let activeSession: LiveSession | null = null;
     let closedByClient = false;
+    let upstreamOpened = false;
+    let upstreamTimeout: ReturnType<typeof setTimeout> | null = null;
+    let isAlive = true;
     activeLiveSessionsCount += 1;
+
+    const clearUpstreamTimeout = () => {
+      if (upstreamTimeout !== null) {
+        clearTimeout(upstreamTimeout);
+        upstreamTimeout = null;
+      }
+    };
+
+    // Heartbeat WebSocket pour éviter les coupures silencieuses NAT mobile / proxy Render.
+    clientWs.on('pong', () => {
+      isAlive = true;
+    });
+    const heartbeatInterval = setInterval(() => {
+      if (closedByClient || clientWs.readyState !== WebSocket.OPEN) return;
+      if (!isAlive) {
+        clientWs.terminate();
+        return;
+      }
+      isAlive = false;
+      try {
+        clientWs.ping();
+      } catch {
+        // Connexion déjà fermée
+      }
+    }, 25_000);
 
     const sendJson = (payload: Record<string, unknown>) => {
       if (clientWs.readyState === WebSocket.OPEN) {
@@ -531,6 +562,21 @@ async function startServer(): Promise<void> {
       const safeContext =
         typeof initialContext === 'string' ? initialContext.slice(0, 16000) : undefined;
 
+      upstreamTimeout = setTimeout(() => {
+        if (closedByClient || upstreamOpened) return;
+        quota.recordError();
+        sendJson({
+          type: 'error',
+          message:
+            'La connexion au service vocal a expiré. Vérifiez votre réseau et réessayez.',
+        });
+        try {
+          clientWs.close(1011, 'Upstream timeout');
+        } catch {
+          // Déjà fermé
+        }
+      }, 20_000);
+
       sessionPromise = liveAi.live
         .connect({
           model: LIVE_MODEL_NAME,
@@ -548,6 +594,8 @@ async function startServer(): Promise<void> {
           },
           callbacks: {
             onopen: () => {
+              upstreamOpened = true;
+              clearUpstreamTimeout();
               if (!closedByClient) {
                 sendJson({ type: 'ready' });
               }
@@ -597,6 +645,7 @@ async function startServer(): Promise<void> {
               }
             },
             onerror: (ev: { message?: string }) => {
+              clearUpstreamTimeout();
               if (closedByClient) return;
               quota.recordError();
               sendJson({
@@ -607,6 +656,7 @@ async function startServer(): Promise<void> {
               });
             },
             onclose: () => {
+              clearUpstreamTimeout();
               if (!closedByClient) {
                 sendJson({ type: 'closed' });
               }
@@ -622,6 +672,7 @@ async function startServer(): Promise<void> {
           return sess;
         })
         .catch((err) => {
+          clearUpstreamTimeout();
           quota.recordError();
           if (!closedByClient) {
             sendJson({
@@ -755,6 +806,8 @@ async function startServer(): Promise<void> {
     const cleanup = () => {
       if (closedByClient) return;
       closedByClient = true;
+      clearUpstreamTimeout();
+      clearInterval(heartbeatInterval);
       activeLiveSessionsCount = Math.max(0, activeLiveSessionsCount - 1);
       try {
         activeSession?.close();

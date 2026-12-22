@@ -39,7 +39,7 @@ const ALLOWED_ORIGINS_ENV = process.env.ADA_ALLOWED_ORIGINS;
 const MAX_CONCURRENT_LIVE_SESSIONS = 3;
 
 const auth = createAuthManager();
-const wsTickets = createTicketStore(45_000, 128);
+const wsTickets = createTicketStore(90_000, 128);
 const quota = createQuotaTracker(process.env.ADA_DAILY_REQUEST_LIMIT);
 const authLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, maxRequests: 12 });
 const apiLimiter = createRateLimiter({ windowMs: 60 * 1000, maxRequests: 24 });

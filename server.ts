@@ -463,10 +463,17 @@ async function startServer(): Promise<void> {
   }
 
   const server = http.createServer(app);
+  // Évite les coupures keep-alive derrière Render / Cloud Run / passerelles opérateur mobile.
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+
   const wss = new WebSocketServer({
     server,
     path: '/api/live',
     maxPayload: 2 * 1024 * 1024,
+    // Désactive la compression WS qui bloque fréquemment les proxys 4G/5G des opérateurs.
+    perMessageDeflate: false,
+    clientTracking: true,
     verifyClient: (info, callback) => {
       const originOk = isAllowedOrigin(
         info.req.headers.origin,
@@ -476,7 +483,9 @@ async function startServer(): Promise<void> {
         IS_PROD,
       );
       if (!originOk) {
-        console.warn('[WS /api/live] rejected 403 origin mismatch');
+        console.warn(
+          `[WS /api/live] rejected 403 origin=${String(info.req.headers.origin || 'none')} host=${String(info.req.headers.host || 'none')} fwd=${String(info.req.headers['x-forwarded-host'] || 'none')}`,
+        );
         callback(false, 403, 'Origine non autorisée');
         return;
       }
@@ -547,6 +556,9 @@ async function startServer(): Promise<void> {
       }
     };
 
+    // Confirme immédiatement que le tunnel WebSocket a franchi le réseau mobile / proxy.
+    sendJson({ type: 'ws_ack' });
+
     const startLiveSession = (initialContext?: string) => {
       if (sessionPromise) return;
       if (!hasGeminiApiKey()) {
@@ -575,7 +587,7 @@ async function startServer(): Promise<void> {
         } catch {
           // Déjà fermé
         }
-      }, 20_000);
+      }, 25_000);
 
       sessionPromise = liveAi.live
         .connect({

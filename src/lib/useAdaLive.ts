@@ -18,6 +18,8 @@ export type AdaLiveStatus =
   | 'thinking'
   | 'error';
 
+export type AdaConnectionPhase = 'mic' | 'ticket' | 'websocket' | 'upstream' | null;
+
 export interface AdaLiveToolCall {
   id: string;
   name: string;
@@ -40,6 +42,7 @@ interface UseAdaLiveOptions {
 
 interface UseAdaLiveResult {
   status: AdaLiveStatus;
+  connectionPhase: AdaConnectionPhase;
   isActive: boolean;
   muted: boolean;
   reconnectingAttempt: number;
@@ -80,9 +83,28 @@ const OUTPUT_SAMPLE_RATE = 24000;
 const VIDEO_FRAME_INTERVAL_MS = 1000;
 const VIDEO_MAX_WIDTH = 640;
 const MAX_WS_BUFFERED_BYTES = 256 * 1024;
+const MOBILE_MAX_WS_BUFFERED_BYTES = 128 * 1024;
 const MAX_RECONNECT_ATTEMPTS = 2;
-const READY_TIMEOUT_MS = 18_000;
+const READY_TIMEOUT_MS = 25_000;
 const WORKLET_TIMEOUT_MS = 4_500;
+
+function isConstrainedNetwork(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.matchMedia && window.matchMedia('(max-width: 1023px)').matches) return true;
+  const conn = (
+    navigator as Navigator & {
+      connection?: { type?: string; effectiveType?: string; saveData?: boolean };
+    }
+  ).connection;
+  if (!conn) return false;
+  return (
+    Boolean(conn.saveData) ||
+    conn.type === 'cellular' ||
+    conn.effectiveType === '2g' ||
+    conn.effectiveType === 'slow-2g' ||
+    conn.effectiveType === '3g'
+  );
+}
 
 function createAudioContextSafe(
   AudioCtxCtor: typeof AudioContext,
@@ -230,6 +252,7 @@ export function useAdaLive({
   onQuotaUpdate,
 }: UseAdaLiveOptions): UseAdaLiveResult {
   const [status, setStatus] = useState<AdaLiveStatus>('disconnected');
+  const [connectionPhase, setConnectionPhase] = useState<AdaConnectionPhase>(null);
   const [muted, setMuted] = useState(false);
   const [reconnectingAttempt, setReconnectingAttempt] = useState(0);
   const [videoEnabled, setVideoEnabled] = useState(false);
@@ -671,6 +694,7 @@ export function useAdaLive({
     }
 
     energyRef.current = 0;
+    setConnectionPhase(null);
   }, [
     clearDisconnectTimers,
     clearReadyTimeout,
@@ -886,7 +910,14 @@ export function useAdaLive({
       currentInputTurnRef.current = '';
       currentOutputTurnRef.current = '';
       turnJustResetOutputRef.current = false;
+      setConnectionPhase('mic');
       setStatusSync('connecting');
+
+      const constrained = isConstrainedNetwork();
+      const maxBufferedBytes = constrained
+        ? MOBILE_MAX_WS_BUFFERED_BYTES
+        : MAX_WS_BUFFERED_BYTES;
+      const shouldStartVideoAfterReady = Boolean(options?.withVideo) && !constrained;
 
       // 1. Créer et déverrouiller les AudioContext dans le geste utilisateur (critique sur mobile).
       const AudioCtxCtor =
@@ -894,6 +925,7 @@ export function useAdaLive({
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
 
       if (!AudioCtxCtor) {
+        setConnectionPhase(null);
         setError('Ce navigateur ne prend pas en charge l’audio temps réel.');
         setReconnectingAttempt(0);
         setStatusSync('error');
@@ -910,6 +942,7 @@ export function useAdaLive({
           outputCtx.state === 'suspended' ? outputCtx.resume().catch(() => {}) : Promise.resolve(),
         ]);
       } catch {
+        setConnectionPhase(null);
         setError('Impossible d’initialiser le moteur audio sur cet appareil.');
         setReconnectingAttempt(0);
         setStatusSync('error');
@@ -921,38 +954,34 @@ export function useAdaLive({
         void outputCtx.close().catch(() => {});
       };
 
-      // 2. Ouvrir le microphone (et la caméra éventuelle) AVANT de demander le ticket WS à usage unique,
-      // afin que le ticket n'expire jamais pendant la demande de permission mobile.
-      const [micResult] = await Promise.all([
-        openMicStream()
-          .then((s) => ({ ok: true as const, stream: s }))
-          .catch((err) => ({ ok: false as const, err })),
-        options?.withVideo ? startVideoCapture() : Promise.resolve(false),
-      ]);
-
-      if (attemptId !== connectAttemptIdRef.current || intentionalStopRef.current) {
-        if (micResult.ok) {
-          for (const track of micResult.stream.getTracks()) track.stop();
+      // 2. Ouvrir UNIQUEMENT le microphone avant le ticket WS (la caméra ne bloque jamais la voix).
+      let stream: MediaStream;
+      try {
+        stream = await openMicStream();
+      } catch (err) {
+        closeContextsEarly();
+        if (attemptId !== connectAttemptIdRef.current || intentionalStopRef.current) {
+          return;
         }
-        stopVideoCapture();
-        closeContextsEarly();
-        return;
-      }
-
-      if (!micResult.ok) {
-        stopVideoCapture();
-        closeContextsEarly();
-        setError(formatMicError(micResult.err));
+        setConnectionPhase(null);
+        setError(`[MIC] ${formatMicError(err)}`);
         setReconnectingAttempt(0);
         setStatusSync('error');
         return;
       }
-      const stream = micResult.stream;
+
+      if (attemptId !== connectAttemptIdRef.current || intentionalStopRef.current) {
+        for (const track of stream.getTracks()) track.stop();
+        closeContextsEarly();
+        return;
+      }
+
       const micTrack = stream.getAudioTracks()[0];
       setActiveMicLabel(micTrack?.label?.trim() ?? '');
       void refreshAudioDevices();
 
       // 3. Demander le ticket WebSocket éphémère juste avant l'ouverture du socket.
+      setConnectionPhase('ticket');
       let wsTicket = '';
       try {
         const ticketRes = await apiRequestLiveToken();
@@ -962,7 +991,6 @@ export function useAdaLive({
         }
       } catch (err) {
         for (const track of stream.getTracks()) track.stop();
-        stopVideoCapture();
         closeContextsEarly();
         if (attemptId !== connectAttemptIdRef.current || intentionalStopRef.current) {
           return;
@@ -971,7 +999,8 @@ export function useAdaLive({
           err instanceof ClientApiError
             ? err.message
             : 'Impossible d’ouvrir une session vocale sécurisée.';
-        setError(message);
+        setConnectionPhase(null);
+        setError(`[TICKET] ${message}`);
         setReconnectingAttempt(0);
         setStatusSync('error');
         return;
@@ -979,7 +1008,6 @@ export function useAdaLive({
 
       if (attemptId !== connectAttemptIdRef.current || intentionalStopRef.current) {
         for (const track of stream.getTracks()) track.stop();
-        stopVideoCapture();
         closeContextsEarly();
         return;
       }
@@ -1002,6 +1030,7 @@ export function useAdaLive({
         outputCtxRef.current = outputCtx;
         nextStartTimeRef.current = outputCtx.currentTime;
 
+        setConnectionPhase('websocket');
         const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const ws = new WebSocket(
           `${proto}//${window.location.host}/api/live?token=${encodeURIComponent(wsTicket)}`,
@@ -1009,6 +1038,7 @@ export function useAdaLive({
         wsRef.current = ws;
 
         let openedOnce = false;
+        let ackedOnce = false;
         let erroredBeforeReady = false;
 
         // Délai maximal pour éviter de rester bloqué sur « Connexion en cours » en données mobiles.
@@ -1017,17 +1047,23 @@ export function useAdaLive({
           teardownResources();
           setReconnectingAttempt(0);
           setError(
-            'La connexion vocale a expiré sur le réseau mobile. Vérifiez votre signal et réessayez.',
+            !openedOnce || !ackedOnce
+              ? '[WS-BLOQUÉ] Votre réseau mobile bloque ou ralentit le flux vocal temps réel. Essayez en Wi-Fi ou avec un VPN/autre opérateur.'
+              : '[ASTRA-DÉLAI] Le canal vocal est ouvert mais Astra a mis trop de temps à répondre. Réessayez dans un instant.',
           );
           setStatusSync('error');
         }, READY_TIMEOUT_MS);
 
         ws.onopen = () => {
           openedOnce = true;
+          setConnectionPhase('upstream');
+          const rawContext = getContextRef.current();
+          // Contexte initial allégé sur mobile/4G pour franchir les premiers paquets TCP rapidement.
+          const initialContext = constrained ? rawContext.slice(0, 4000) : rawContext;
           ws.send(
             JSON.stringify({
               type: 'start',
-              context: getContextRef.current(),
+              context: initialContext,
             }),
           );
         };
@@ -1040,13 +1076,22 @@ export function useAdaLive({
             return;
           }
 
+          if (msg.type === 'ws_ack') {
+            ackedOnce = true;
+            setConnectionPhase('upstream');
+            return;
+          }
+
           if (msg.type === 'ready') {
             clearReadyTimeout();
+            setConnectionPhase(null);
             readyRef.current = true;
             reconnectCountRef.current = 0;
             setReconnectingAttempt(0);
             setStatusSync('listening');
-            if (videoEnabledRef.current) {
+            if (shouldStartVideoAfterReady && !videoEnabledRef.current) {
+              void startVideoCapture();
+            } else if (videoEnabledRef.current) {
               sendCurrentVideoFrame();
             }
             return;
@@ -1204,9 +1249,9 @@ export function useAdaLive({
           if (erroredBeforeReady && reconnectCountRef.current >= 1) {
             setReconnectingAttempt(0);
             setError(
-              openedOnce
-                ? 'La liaison vocale temps réel s’est interrompue avant de démarrer. Réessayez ou passez en Wi-Fi.'
-                : 'Impossible d’ouvrir le flux vocal sécurisé sur votre réseau mobile. Réessayez ou vérifiez la connexion.',
+              openedOnce || ackedOnce
+                ? '[WS-COUPURE] La liaison vocale s’est interrompue avant de démarrer. Réessayez ou passez en Wi-Fi.'
+                : '[WS-BLOQUÉ] Impossible d’ouvrir le flux vocal sécurisé sur ce réseau mobile. Votre opérateur filtre peut-être les WebSockets.',
             );
             setStatusSync('error');
             return;
@@ -1229,8 +1274,8 @@ export function useAdaLive({
               setReconnectingAttempt(0);
               setError(
                 ev.code && ev.code !== 1000
-                  ? `La connexion vocale a été interrompue avant de démarrer (code ${ev.code}). Vérifiez votre réseau mobile et réessayez.`
-                  : 'La connexion vocale n’a pas pu s’établir sur votre réseau mobile. Réessayez dans un instant.',
+                  ? `[WS-${ev.code}] Connexion vocale interrompue avant de démarrer sur ce réseau mobile.`
+                  : '[WS-FERMÉ] La connexion vocale n’a pas pu s’établir sur ce réseau mobile.',
               );
               setStatusSync('error');
               return;
@@ -1244,7 +1289,7 @@ export function useAdaLive({
           const wsCur = wsRef.current;
           if (!wsCur || wsCur.readyState !== WebSocket.OPEN) return;
           // Contrôle de congestion WebSocket pour éviter toute accumulation de buffers audio.
-          if (wsCur.bufferedAmount > MAX_WS_BUFFERED_BYTES) return;
+          if (wsCur.bufferedAmount > maxBufferedBytes) return;
 
           const rms = computeRms(raw);
           if (activeSourcesRef.current.size === 0) {
@@ -1469,6 +1514,7 @@ export function useAdaLive({
 
   return {
     status,
+    connectionPhase,
     isActive,
     muted,
     reconnectingAttempt,

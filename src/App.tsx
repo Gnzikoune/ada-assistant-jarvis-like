@@ -1118,12 +1118,20 @@ export default function App() {
     requestGracefulStopRef.current = live.requestGracefulStop;
   }, [live.requestGracefulStop]);
 
-  // Démarrage automatique du micro et de la caméra uniquement après authentification
+  // Démarrage automatique après authentification (voix seule sur mobile / données mobiles)
   useEffect(() => {
     if (authState !== 'authenticated') return;
     if (autoStartedRef.current) return;
     autoStartedRef.current = true;
-    void live.start({ withVideo: true });
+    const isMobile =
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(max-width: 1023px)').matches;
+    const conn = (
+      navigator as Navigator & { connection?: { type?: string; saveData?: boolean } }
+    ).connection;
+    const isCellular = conn?.type === 'cellular' || Boolean(conn?.saveData);
+    void live.start({ withVideo: !isMobile && !isCellular });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authState]);
 
@@ -1207,7 +1215,15 @@ export default function App() {
     } else {
       setTypingMode(false);
       lastSentContextRef.current = '';
-      void live.start({ withVideo: true });
+      const isMobile =
+        typeof window !== 'undefined' &&
+        window.matchMedia &&
+        window.matchMedia('(max-width: 1023px)').matches;
+      const conn = (
+        navigator as Navigator & { connection?: { type?: string; saveData?: boolean } }
+      ).connection;
+      const isCellular = conn?.type === 'cellular' || Boolean(conn?.saveData);
+      void live.start({ withVideo: !isMobile && !isCellular });
     }
   };
 
@@ -2890,20 +2906,28 @@ export default function App() {
             {live.reconnectingAttempt > 0
               ? `Reconnexion en cours (${live.reconnectingAttempt}/2)…`
               : live.status === 'connecting'
-                ? 'Connexion avec Astra…'
-                : live.status === 'thinking' || aiStage === 'generating'
-                  ? 'Je prépare cela…'
-                  : pendingValidation
-                    ? 'Dites oui ou validez à l’écran.'
-                    : live.outputTranscript.trim()
-                      ? live.outputTranscript.trim().slice(-115)
-                      : live.isActive
-                        ? live.muted
-                          ? 'Micro coupé.'
-                          : 'Je vous écoute…'
-                        : live.disconnectedByVoice
-                          ? 'Déconnectée — touchez pour reprendre.'
-                          : 'Touchez pour réactiver Astra.'}
+                ? live.connectionPhase === 'mic'
+                  ? 'Ouverture du micro…'
+                  : live.connectionPhase === 'ticket'
+                    ? 'Vérification sécurisée…'
+                    : live.connectionPhase === 'websocket'
+                      ? 'Ouverture du canal vocal…'
+                      : 'Connexion à Astra…'
+                : live.status === 'error' && live.error
+                  ? live.error
+                  : live.status === 'thinking' || aiStage === 'generating'
+                    ? 'Je prépare cela…'
+                    : pendingValidation
+                      ? 'Dites oui ou validez à l’écran.'
+                      : live.outputTranscript.trim()
+                        ? live.outputTranscript.trim().slice(-115)
+                        : live.isActive
+                          ? live.muted
+                            ? 'Micro coupé.'
+                            : 'Je vous écoute…'
+                          : live.disconnectedByVoice
+                            ? 'Déconnectée — touchez pour reprendre.'
+                            : 'Touchez pour réactiver Astra.'}
           </button>
 
           <button

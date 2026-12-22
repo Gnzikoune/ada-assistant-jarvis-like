@@ -534,6 +534,6 @@ class AstraLiveManager(
         private const val INPUT_SAMPLE_RATE = 16_000
         private const val OUTPUT_SAMPLE_RATE = 24_000
         private const val MIC_CHUNK_BYTES = 3_200 // 100 ms à 16 kHz PCM16 mono
-        private const val READY_TIMEOUT_MS = 18_000L
+        private const val READY_TIMEOUT_MS = 25_000L
     }
 }
